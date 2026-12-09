@@ -1,0 +1,16 @@
+{
+  "name": "ECMMS — Workplace Issue & Maintenance",
+  "short_name": "ECMMS",
+  "description": "Mobile-first Employee Complaint & Maintenance Management System",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#1D4ED8",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

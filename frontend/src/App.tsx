@@ -1,0 +1,1107 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Building2,
+  Camera,
+  CheckCheck,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  FilePlus2,
+  Home,
+  KeyRound,
+  LogOut,
+  MapPin,
+  Monitor,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldAlert,
+  Smartphone,
+  User,
+  Wrench,
+} from "lucide-react";
+import { api, getStoredToken, setStoredToken } from "./api";
+import { ComplaintDetailModal } from "./components/ComplaintDetailModal";
+import { LoginView } from "./components/LoginView";
+import { ReportIssueView } from "./components/ReportIssueView";
+import { CategoryIcon, PriorityBadge, StatusBadge } from "./components/StatusPipeline";
+
+const AdminConsoleView = lazy(() =>
+  import("./components/AdminConsoleView").then((m) => ({ default: m.AdminConsoleView }))
+);
+const AnalyticsView = lazy(() =>
+  import("./components/AnalyticsView").then((m) => ({ default: m.AnalyticsView }))
+);
+const AssetsQrView = lazy(() =>
+  import("./components/AssetsQrView").then((m) => ({ default: m.AssetsQrView }))
+);
+import type {
+  Asset,
+  Category,
+  ComplaintSummary,
+  Department,
+  Employee,
+  NotificationItem,
+} from "./types";
+import {
+  formatRelativeTime,
+  formatSlaRemaining,
+  ROLE_META,
+} from "./utils";
+
+type NavSection =
+  | "home"
+  | "report"
+  | "tickets"
+  | "analytics"
+  | "assets"
+  | "admin"
+  | "alerts"
+  | "profile";
+
+export default function App() {
+  const [user, setUser] = useState<Employee | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
+
+  const [section, setSection] = useState<NavSection>("home");
+  const [mobilePreview, setMobilePreview] = useState(false);
+
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [technicians, setTechnicians] = useState<Employee[]>([]);
+  const [complaints, setComplaints] = useState<ComplaintSummary[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+
+  // Filters
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<number>(0);
+  const [priorityFilter, setPriorityFilter] = useState("");
+  const [overdueOnly, setOverdueOnly] = useState(false);
+
+  const [selectedComplaintId, setSelectedComplaintId] = useState<number | null>(null);
+  const [preselectedAsset, setPreselectedAsset] = useState<Asset | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Change password state
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [pwdMsg, setPwdMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [pwdBusy, setPwdBusy] = useState(false);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const loadWorkspaceData = useCallback(async (activeUser: Employee) => {
+    setRefreshing(true);
+    setLoadError(null);
+    try {
+      const [cats, depts, asts, notifRes, list] = await Promise.all([
+        api.categories(),
+        api.departments(),
+        api.assets(),
+        api.notifications(),
+        api.listComplaints(),
+      ]);
+      setCategories(cats);
+      setDepartments(depts);
+      setAssets(asts);
+      setNotifications(notifRes.items);
+      setUnreadCount(notifRes.unread_count);
+      setComplaints(list);
+
+      if (activeUser.role !== "employee") {
+        const techs = await api.technicians();
+        setTechnicians(techs);
+      } else {
+        setTechnicians([]);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to refresh workspace data.");
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadWorkspaceData(user);
+      }
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [user, loadWorkspaceData]);
+
+  useEffect(() => {
+    if (!notifPopoverOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setNotifPopoverOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNotifPopoverOpen(false);
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [notifPopoverOpen]);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setBootstrapping(false);
+      return;
+    }
+    api
+      .me()
+      .then(async (me) => {
+        setUser(me);
+        await loadWorkspaceData(me);
+      })
+      .catch(() => {
+        setStoredToken(null);
+      })
+      .finally(() => setBootstrapping(false));
+  }, [loadWorkspaceData]);
+
+  const handleLoginSuccess = async (token: string, loggedInUser: Employee) => {
+    setStoredToken(token);
+    setUser(loggedInUser);
+    setSection(loggedInUser.role === "dept_head" ? "analytics" : "home");
+    await loadWorkspaceData(loggedInUser);
+  };
+
+  const handleLogout = () => {
+    setStoredToken(null);
+    setUser(null);
+    setComplaints([]);
+    setNotifications([]);
+    setSelectedComplaintId(null);
+  };
+
+  const filteredComplaints = useMemo(() => {
+    return complaints.filter((c) => {
+      if (statusFilter) {
+        const allowed = statusFilter.split(",");
+        if (!allowed.includes(c.status)) return false;
+      }
+      if (categoryFilter && c.category?.id !== categoryFilter) return false;
+      if (priorityFilter && c.priority !== priorityFilter) return false;
+      if (overdueOnly && !c.is_overdue) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.trim().toLowerCase();
+        const hay = `${c.complaint_code} ${c.title} ${c.description} ${c.location_building} ${c.location_room} ${c.reporter?.full_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [complaints, statusFilter, categoryFilter, priorityFilter, overdueOnly, searchTerm]);
+
+  const stats = useMemo(() => {
+    const total = complaints.length;
+    const pendingVerify = complaints.filter((c) =>
+      ["submitted", "under_verification", "more_info_required", "reopened"].includes(c.status)
+    ).length;
+    const awaitingAssign = complaints.filter((c) => c.status === "approved").length;
+    const inProgress = complaints.filter((c) =>
+      ["assigned", "accepted", "in_progress", "on_hold", "waiting_for_parts"].includes(c.status)
+    ).length;
+    const resolvedConfirm = complaints.filter((c) =>
+      ["resolved", "employee_confirmation"].includes(c.status)
+    ).length;
+    const closed = complaints.filter((c) => c.status === "closed").length;
+    const rejected = complaints.filter((c) => c.status === "rejected").length;
+    const overdue = complaints.filter((c) => c.is_overdue).length;
+    const actionNeededForEmployee = complaints.filter((c) =>
+      ["resolved", "employee_confirmation", "more_info_required"].includes(c.status)
+    ).length;
+
+    return {
+      total,
+      pendingVerify,
+      awaitingAssign,
+      inProgress,
+      resolvedConfirm,
+      closed,
+      rejected,
+      overdue,
+      actionNeededForEmployee,
+    };
+  }, [complaints]);
+
+  if (bootstrapping) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm font-medium text-slate-500">
+        Initializing ECMMS workspace...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const roleMeta = ROLE_META[user.role];
+  const canViewAnalytics = ["manager", "dept_head", "admin"].includes(user.role);
+  const canViewAdmin = user.role === "admin";
+
+  const handleRunEscalation = async () => {
+    const res = await api.runEscalations();
+    await loadWorkspaceData(user);
+    if (res.newly_escalated_count > 0) {
+      showToast(
+        `Escalated ${res.newly_escalated_count} overdue complaint(s): ${res.escalated_complaint_codes.join(", ")}`
+      );
+    } else {
+      showToast("SLA check completed — no new overdue escalations.");
+    }
+  };
+
+  const navItems: { id: NavSection; label: string; icon: React.ElementType; show: boolean }[] = [
+    { id: "home", label: "Dashboard", icon: Home, show: true },
+    { id: "report", label: "Report Issue", icon: FilePlus2, show: true },
+    {
+      id: "tickets",
+      label: user.role === "technician" ? "Assigned Jobs" : "Complaints",
+      icon: ClipboardList,
+      show: true,
+    },
+    { id: "assets", label: "QR Assets", icon: QrCode, show: true },
+    { id: "analytics", label: "Analytics & Reports", icon: BarChart3, show: canViewAnalytics },
+    { id: "admin", label: "Admin Console", icon: Settings, show: canViewAdmin },
+  ];
+
+  const renderComplaintsList = (items: ComplaintSummary[]) => {
+    if (items.length === 0) {
+      return (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
+          No complaints match the current filter criteria.
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-2.5">
+        {items.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => setSelectedComplaintId(c.id)}
+            className="w-full text-left rounded-2xl border border-slate-200 bg-white p-4 shadow-xs hover:border-blue-400 hover:shadow-sm transition-all"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs font-bold text-blue-700">
+                  {c.complaint_code}
+                </span>
+                <StatusBadge status={c.status} />
+                <PriorityBadge priority={c.priority} />
+                {c.is_escalated && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700 border border-red-200">
+                    <ShieldAlert className="h-3 w-3" />
+                    Escalated
+                  </span>
+                )}
+                {c.is_overdue && !c.is_escalated && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                    Overdue
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-400">
+                {formatRelativeTime(c.created_at)}
+              </span>
+            </div>
+
+            <h3 className="mt-2 text-sm font-bold text-slate-900">{c.title}</h3>
+            <p className="mt-1 line-clamp-1 text-xs text-slate-500">{c.description}</p>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                  <CategoryIcon icon={c.category?.icon} className="h-3.5 w-3.5 text-slate-500" />
+                  {c.category?.name}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                  {c.location_building} · {c.location_room}
+                </span>
+                {c.photo_count > 0 && (
+                  <span className="inline-flex items-center gap-1 text-blue-600 font-medium">
+                    <Camera className="h-3.5 w-3.5" />
+                    {c.photo_count}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                {c.assigned_technician && (
+                  <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
+                    <Wrench className="h-3 w-3" />
+                    {c.assigned_technician.full_name}
+                  </span>
+                )}
+                <span
+                  className={`inline-flex items-center gap-1 font-mono ${
+                    c.is_overdue ? "text-rose-600 font-semibold" : "text-slate-400"
+                  }`}
+                >
+                  <Clock className="h-3 w-3" />
+                  {formatSlaRemaining(
+                    c.sla_resolve_due_at,
+                    ["resolved", "closed", "rejected"].includes(c.status)
+                  )}
+                </span>
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+    );
+  };
+
+  const renderMainContent = () => {
+    if (section === "report") {
+      return (
+        <ReportIssueView
+          currentUser={user}
+          categories={categories}
+          assets={assets}
+          preselectedAsset={preselectedAsset}
+          onClearPreselectedAsset={() => setPreselectedAsset(null)}
+          onSubmitted={() => loadWorkspaceData(user)}
+          onOpenComplaint={(id) => {
+            setSelectedComplaintId(id);
+            setSection("tickets");
+          }}
+        />
+      );
+    }
+
+    if (section === "analytics" && canViewAnalytics) {
+      return (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Loading Analytics...</div>}>
+          <AnalyticsView departments={departments} categories={categories} />
+        </Suspense>
+      );
+    }
+
+    if (section === "assets") {
+      return (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Loading QR Registry...</div>}>
+          <AssetsQrView
+            currentUser={user}
+            assets={assets}
+            categories={categories}
+            onAssetCreated={() => loadWorkspaceData(user)}
+            onReportForAsset={(asset) => {
+              setPreselectedAsset(asset);
+              setSection("report");
+            }}
+          />
+        </Suspense>
+      );
+    }
+
+    if (section === "admin" && canViewAdmin) {
+      return (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Loading Admin Console...</div>}>
+          <AdminConsoleView
+            departments={departments}
+            categories={categories}
+            onMetadataChanged={() => loadWorkspaceData(user)}
+          />
+        </Suspense>
+      );
+    }
+
+    if (section === "alerts") {
+      return (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-900">Notifications</h2>
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.markAllRead();
+                  await loadWorkspaceData(user);
+                }}
+                className="text-xs font-semibold text-blue-600"
+              >
+                Mark all read
+              </button>
+            )}
+          </div>
+          {notifications.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
+              No notifications yet.
+            </div>
+          ) : (
+            notifications.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                onClick={async () => {
+                  if (!n.is_read) await api.markRead(n.id);
+                  if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
+                  await loadWorkspaceData(user);
+                }}
+                className={`w-full text-left rounded-2xl border p-4 text-xs transition-colors ${
+                  n.is_read
+                    ? "border-slate-200 bg-white text-slate-600"
+                    : "border-blue-200 bg-blue-50/70 text-slate-900"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">{n.title}</span>
+                  <span className="text-[10px] text-slate-400">
+                    {formatRelativeTime(n.created_at)}
+                  </span>
+                </div>
+                <p className="mt-1">{n.message}</p>
+              </button>
+            ))
+          )}
+        </div>
+      );
+    }
+
+    if (section === "profile") {
+      return (
+        <div className="mx-auto max-w-md space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-lg font-bold text-white">
+                {user.full_name.slice(0, 2).toUpperCase()}
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">{user.full_name}</h2>
+                <p className="font-mono text-xs text-slate-500">{user.employee_id}</p>
+              </div>
+            </div>
+            <div className="space-y-2 border-t border-slate-100 pt-3 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Role</span>
+                <span className="font-semibold text-slate-900">{roleMeta.label}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Department</span>
+                <span className="font-semibold text-slate-900">{user.department?.name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Designation</span>
+                <span className="font-semibold text-slate-900">{user.designation}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Email</span>
+                <span className="font-semibold text-slate-900">{user.email}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign Out
+            </button>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPwdMsg(null);
+              setPwdBusy(true);
+              try {
+                const res = await api.changePassword(currentPwd, newPwd);
+                setCurrentPwd("");
+                setNewPwd("");
+                setPwdMsg({ type: "ok", text: res.message });
+              } catch (err) {
+                setPwdMsg({
+                  type: "err",
+                  text: err instanceof Error ? err.message : "Failed to update password.",
+                });
+              } finally {
+                setPwdBusy(false);
+              }
+            }}
+            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600">
+              <KeyRound className="h-4 w-4 text-blue-600" />
+              Change Account Password
+            </div>
+            {pwdMsg && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                  pwdMsg.type === "ok"
+                    ? "border border-teal-200 bg-teal-50 text-teal-800"
+                    : "border border-rose-200 bg-rose-50 text-rose-700"
+                }`}
+              >
+                {pwdMsg.text}
+              </div>
+            )}
+            <input
+              type="password"
+              required
+              minLength={4}
+              value={currentPwd}
+              onChange={(e) => setCurrentPwd(e.target.value)}
+              placeholder="Current password"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={newPwd}
+              onChange={(e) => setNewPwd(e.target.value)}
+              placeholder="New password (min 6 characters)"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={pwdBusy}
+              className="w-full rounded-xl bg-slate-900 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {pwdBusy ? "Updating..." : "Update Password"}
+            </button>
+          </form>
+        </div>
+      );
+    }
+
+    // Home or Tickets View
+    return (
+      <div className="space-y-5">
+        {section === "home" && (
+          <>
+            {/* Welcome & Quick Action Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 p-5 text-white shadow-md">
+              <div>
+                <div className="flex items-center gap-2 text-xs text-blue-200">
+                  <span className="font-mono font-semibold">{user.employee_id}</span>
+                  <span>·</span>
+                  <span>{user.department?.name}</span>
+                </div>
+                <h1 className="mt-1 text-xl font-extrabold">
+                  Welcome back, {user.full_name.split(" ")[0]}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-300">
+                  {user.role === "employee"
+                    ? "Report workplace issues with photos or QR codes and track repairs in real time."
+                    : user.role === "manager"
+                    ? "Review incoming complaints, verify severity, and dispatch technical support teams."
+                    : user.role === "technician"
+                    ? "Accept assigned field tasks, update repair progress, and upload completion evidence."
+                    : "Monitor organizational SLAs, overdue escalations, and operational compliance."}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSection("report")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-500"
+                >
+                  <Plus className="h-4 w-4" />
+                  Report Workplace Issue
+                </button>
+                {canViewAnalytics && (
+                  <button
+                    type="button"
+                    onClick={handleRunEscalation}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-white/20"
+                  >
+                    <ShieldAlert className="h-4 w-4 text-amber-300" />
+                    Check SLA Escalations
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Action-Needed Callout for Employee */}
+            {user.role === "employee" && stats.actionNeededForEmployee > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                  <span>
+                    You have <strong>{stats.actionNeededForEmployee}</strong> complaint(s) awaiting
+                    your confirmation or additional details.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("resolved,employee_confirmation,more_info_required");
+                    setSection("tickets");
+                  }}
+                  className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
+                >
+                  Review Now
+                </button>
+              </div>
+            )}
+
+            {/* Role KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {user.role === "employee" ? (
+                <>
+                  <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
+                  <StatCard label="Pending Review" value={stats.pendingVerify} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,more_info_required"); setSection("tickets"); }} />
+                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("approved,assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
+                  <StatCard label="Resolved / Closed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
+                </>
+              ) : user.role === "technician" ? (
+                <>
+                  <StatCard label="Total Assigned" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
+                  <StatCard label="Active Tasks" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress"); setSection("tickets"); }} />
+                  <StatCard label="Overdue SLA" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
+                  <StatCard label="Completed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
+                </>
+              ) : (
+                <>
+                  <StatCard label="Needs Verification" value={stats.pendingVerify} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,more_info_required,reopened"); setSection("tickets"); }} />
+                  <StatCard label="Ready to Assign" value={stats.awaitingAssign} tone="blue" onClick={() => { setStatusFilter("approved"); setSection("tickets"); }} />
+                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
+                  <StatCard label="SLA Overdue" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
+                </>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Filter Bar */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search ID, issue, building or room..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            >
+              <option value="">All Statuses</option>
+              <option value="submitted,under_verification,more_info_required,reopened">
+                Pending Verification
+              </option>
+              <option value="approved">Verified (Ready to Assign)</option>
+              <option value="assigned,accepted,in_progress">Active Execution</option>
+              <option value="on_hold,waiting_for_parts">On Hold / Waiting Parts</option>
+              <option value="resolved,employee_confirmation">Resolved · Confirm</option>
+              <option value="closed">Closed</option>
+              <option value="rejected">Rejected</option>
+            </select>
+
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(Number(e.target.value))}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            >
+              <option value={0}>All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            >
+              <option value="">All Priorities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={overdueOnly}
+                onChange={(e) => setOverdueOnly(e.target.checked)}
+              />
+              Overdue Only
+            </label>
+
+            {(statusFilter || categoryFilter || priorityFilter || overdueOnly || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("");
+                  setCategoryFilter(0);
+                  setPriorityFilter("");
+                  setOverdueOnly(false);
+                  setSearchTerm("");
+                }}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-700 px-2"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+          <span>
+            Showing <strong>{filteredComplaints.length}</strong> of {complaints.length} complaints
+          </span>
+          <button
+            type="button"
+            onClick={() => loadWorkspaceData(user)}
+            className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-blue-600"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
+
+        {renderComplaintsList(filteredComplaints)}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      {/* Toast Banner */}
+      {toast && (
+        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Mobile Frame Preview Wrapper (when toggled on desktop) */}
+      <div
+        className={
+          mobilePreview
+            ? "mx-auto my-4 flex h-[calc(100vh-2rem)] w-full max-w-[430px] flex-col overflow-hidden rounded-[2.2rem] border-[8px] border-slate-900 bg-slate-50 shadow-2xl"
+            : "flex min-h-screen"
+        }
+      >
+        {/* Desktop Sidebar (hidden in mobile viewport or mobilePreview) */}
+        {!mobilePreview && (
+          <aside className="hidden md:sticky md:top-0 md:flex md:h-screen md:w-64 md:flex-col border-r border-slate-200 bg-white no-print">
+            <div className="flex items-center gap-2.5 border-b border-slate-100 px-5 py-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+                <Building2 className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-sm font-extrabold tracking-tight text-slate-900">ECMMS</div>
+                <div className="text-[10px] font-medium text-slate-400">
+                  Workplace Maintenance
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex-1 space-y-1 p-3">
+              {navItems
+                .filter((item) => item.show)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSection(item.id)}
+                      className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors ${
+                        active
+                          ? "bg-blue-50 text-blue-700"
+                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <Icon className={`h-4 w-4 ${active ? "text-blue-600" : "text-slate-400"}`} />
+                      {item.label}
+                    </button>
+                  );
+                })}
+            </nav>
+
+            <div className="border-t border-slate-100 p-4 space-y-3">
+              <button
+                type="button"
+                onClick={() => setSection("profile")}
+                className="w-full text-left rounded-xl bg-slate-50 p-3 text-xs hover:bg-slate-100 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 truncate">{user.full_name}</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${roleMeta.badgeClass}`}
+                  >
+                    {roleMeta.shortLabel}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-slate-500">{user.employee_id}</div>
+                <div className="text-[11px] text-slate-400 truncate">{user.department?.name}</div>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-rose-600"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Switch / Sign Out
+              </button>
+            </div>
+          </aside>
+        )}
+
+        {/* Main Column */}
+        <div className="flex flex-1 flex-col min-w-0 bg-slate-50">
+          {/* Top Header */}
+          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 sm:px-6 py-3 backdrop-blur-xs no-print">
+            <div className="flex items-center gap-2.5">
+              <div
+                className={`${
+                  mobilePreview ? "flex" : "flex md:hidden"
+                } h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white`}
+              >
+                <Building2 className="h-4 w-4" />
+              </div>
+              <div>
+                <h1 className="text-sm font-bold text-slate-900 capitalize">
+                  {section === "home"
+                    ? `${roleMeta.shortLabel} Workspace`
+                    : section === "report"
+                    ? "New Complaint"
+                    : section === "tickets"
+                    ? user.role === "technician"
+                      ? "Assigned Jobs"
+                      : "Complaints"
+                    : section}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Toggle Mobile Phone App Preview on desktop */}
+              <button
+                type="button"
+                onClick={() => setMobilePreview(!mobilePreview)}
+                title="Toggle Mobile App Preview"
+                className="hidden md:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                {mobilePreview ? (
+                  <>
+                    <Monitor className="h-3.5 w-3.5 text-blue-600" />
+                    Web Dashboard
+                  </>
+                ) : (
+                  <>
+                    <Smartphone className="h-3.5 w-3.5 text-blue-600" />
+                    Mobile App View
+                  </>
+                )}
+              </button>
+
+              {/* Notification Bell */}
+              <div className="relative" ref={notifContainerRef}>
+                <button
+                  type="button"
+                  aria-label="Toggle Notifications"
+                  onClick={() => setNotifPopoverOpen(!notifPopoverOpen)}
+                  className="relative rounded-xl border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifPopoverOpen && (
+                  <div className="absolute right-0 mt-2 w-80 max-w-[90vw] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl z-40">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+                      <span className="text-xs font-bold text-slate-900">
+                        Alerts ({unreadCount} unread)
+                      </span>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.markAllRead();
+                            await loadWorkspaceData(user);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600"
+                        >
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          Mark all read
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                      {notifications.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400">
+                          All caught up!
+                        </div>
+                      ) : (
+                        notifications.slice(0, 12).map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={async () => {
+                              if (!n.is_read) await api.markRead(n.id);
+                              setNotifPopoverOpen(false);
+                              if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
+                              await loadWorkspaceData(user);
+                            }}
+                            className={`w-full text-left px-4 py-3 text-xs hover:bg-slate-50 ${
+                              n.is_read ? "bg-white text-slate-600" : "bg-blue-50/50 text-slate-900"
+                            }`}
+                          >
+                            <div className="flex justify-between gap-2">
+                              <span className="font-semibold">{n.title}</span>
+                              <span className="text-[10px] text-slate-400">
+                                {formatRelativeTime(n.created_at)}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500">
+                              {n.message}
+                            </p>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          {/* Content Scroll Area */}
+          <main
+            className={`flex-1 overflow-y-auto p-4 sm:p-6 ${
+              mobilePreview ? "pb-20" : "pb-24 md:pb-8"
+            }`}
+          >
+            {loadError && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadWorkspaceData(user)}
+                  className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {renderMainContent()}
+          </main>
+
+          {/* Mobile Bottom Navigation Bar */}
+          <nav
+            className={`${
+              mobilePreview ? "flex" : "flex md:hidden"
+            } sticky bottom-0 z-30 border-t border-slate-200 bg-white px-2 py-1.5 justify-around no-print`}
+          >
+            {[
+              { id: "home", label: "Home", icon: Home },
+              { id: "report", label: "Report", icon: FilePlus2 },
+              {
+                id: "tickets",
+                label: user.role === "technician" ? "Jobs" : "Tickets",
+                icon: ClipboardList,
+              },
+              { id: "alerts", label: "Alerts", icon: Bell, badge: unreadCount },
+              { id: "profile", label: "Profile", icon: User },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = section === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSection(tab.id as NavSection)}
+                  className={`relative flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-semibold ${
+                    active ? "text-blue-600" : "text-slate-500"
+                  }`}
+                >
+                  <Icon className="h-5 w-5" />
+                  {tab.badge ? (
+                    <span className="absolute right-1.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </div>
+
+      {/* Complaint Detail & Action Modal */}
+      <ComplaintDetailModal
+        complaintId={selectedComplaintId}
+        currentUser={user}
+        departments={departments}
+        technicians={technicians}
+        onClose={() => setSelectedComplaintId(null)}
+        onUpdated={() => loadWorkspaceData(user)}
+      />
+    </div>
+  );
+}
+
+function StatCard({
+  label,
+  value,
+  tone,
+  onClick,
+}: {
+  label: string;
+  value: number;
+  tone: "blue" | "amber" | "teal" | "rose" | "slate";
+  onClick: () => void;
+}) {
+  const tones = {
+    blue: "border-blue-100 bg-white text-blue-700",
+    amber: "border-amber-100 bg-white text-amber-700",
+    teal: "border-teal-100 bg-white text-teal-700",
+    rose: "border-rose-200 bg-rose-50/40 text-rose-700",
+    slate: "border-slate-200 bg-white text-slate-800",
+  };
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-2xl border p-4 text-left shadow-xs hover:border-blue-300 transition-all ${tones[tone]}`}
+    >
+      <div className="text-[11px] font-semibold text-slate-500">{label}</div>
+      <div className="mt-1.5 text-2xl font-extrabold">{value}</div>
+    </button>
+  );
+}

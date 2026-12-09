@@ -1,0 +1,592 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertOctagon,
+  Camera,
+  CheckCircle2,
+  LocateFixed,
+  MapPin,
+  QrCode,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+  Asset,
+  Category,
+  ComplaintDetail,
+  Employee,
+  Priority,
+  TriageSuggestion,
+} from "../types";
+import { compressImageFile, PRIORITY_META } from "../utils";
+import { CameraCaptureModal, QrScannerModal } from "./CameraCaptureModal";
+import { CategoryIcon } from "./StatusPipeline";
+
+interface ReportIssueViewProps {
+  currentUser: Employee;
+  categories: Category[];
+  assets: Asset[];
+  preselectedAsset?: Asset | null;
+  onClearPreselectedAsset?: () => void;
+  onSubmitted: (complaint: ComplaintDetail) => void;
+  onOpenComplaint: (id: number) => void;
+}
+
+interface PendingPhoto {
+  id: string;
+  file: File;
+  previewUrl: string;
+}
+
+export function ReportIssueView({
+  currentUser,
+  categories,
+  assets,
+  preselectedAsset,
+  onClearPreselectedAsset,
+  onSubmitted,
+  onOpenComplaint,
+}: ReportIssueViewProps) {
+  const [categoryId, setCategoryId] = useState<number>(categories[0]?.id || 0);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [priority, setPriority] = useState<Priority>("medium");
+  const [building, setBuilding] = useState("HQ Tower A");
+  const [floor, setFloor] = useState("Floor 2");
+  const [room, setRoom] = useState("");
+  const [workstation, setWorkstation] = useState("");
+  const [locationNotes, setLocationNotes] = useState("");
+  const [gps, setGps] = useState<{ lat: number; lng: number } | null>(null);
+  const [linkedAsset, setLinkedAsset] = useState<Asset | null>(null);
+
+  const [photos, setPhotos] = useState<PendingPhoto[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [triage, setTriage] = useState<TriageSuggestion | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdTicket, setCreatedTicket] = useState<ComplaintDetail | null>(null);
+
+  useEffect(() => {
+    if (!categoryId && categories.length > 0) {
+      setCategoryId(categories[0].id);
+    }
+  }, [categories, categoryId]);
+
+  useEffect(() => {
+    if (preselectedAsset) {
+      applyAsset(preselectedAsset);
+      onClearPreselectedAsset?.();
+    }
+  }, [preselectedAsset]);
+
+  // Debounced smart triage suggestion + safety notice check
+  useEffect(() => {
+    if (title.trim().length < 3 && description.trim().length < 5) {
+      setTriage(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .suggestTriage(title, description)
+        .then(setTriage)
+        .catch(() => {});
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [title, description]);
+
+  const selectedCategory = useMemo(
+    () => categories.find((c) => c.id === categoryId) || null,
+    [categories, categoryId]
+  );
+
+  const showSafetyEmergencyBanner = Boolean(
+    triage?.safety_alert ||
+      (selectedCategory?.requires_safety_notice &&
+        (priority === "critical" || priority === "high"))
+  );
+
+  const applyAsset = (asset: Asset) => {
+    setLinkedAsset(asset);
+    setCategoryId(asset.category_id);
+    setBuilding(asset.building);
+    setFloor(asset.floor);
+    setRoom(asset.room);
+    setWorkstation(asset.workstation || "");
+  };
+
+  const handleQrDetected = async (code: string) => {
+    setError(null);
+    try {
+      const asset = await api.lookupAsset(code);
+      applyAsset(asset);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Asset code not found.");
+    }
+  };
+
+  const addPhotoFiles = (files: FileList | File[]) => {
+    const incoming: PendingPhoto[] = [];
+    Array.from(files).forEach((file) => {
+      if (!file.type.startsWith("image/")) return;
+      incoming.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      });
+    });
+    setPhotos((prev) => [...prev, ...incoming].slice(0, 5));
+  };
+
+  const removePhoto = (id: string) => {
+    setPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
+  const captureGps = () => {
+    if (!navigator.geolocation) {
+      setError("Geolocation is not supported in this browser.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGps({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+      },
+      () => setError("Unable to retrieve GPS location. Please enter room details manually.")
+    );
+  };
+
+  const resetForm = () => {
+    photos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    setPhotos([]);
+    setTitle("");
+    setDescription("");
+    setPriority("medium");
+    setRoom("");
+    setWorkstation("");
+    setLocationNotes("");
+    setLinkedAsset(null);
+    setTriage(null);
+    setCreatedTicket(null);
+    setError(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const detail = await api.createComplaint({
+        category_id: categoryId,
+        title: title.trim(),
+        description: description.trim(),
+        priority,
+        location_building: building.trim(),
+        location_floor: floor.trim(),
+        location_room: room.trim(),
+        location_workstation: workstation.trim() || undefined,
+        location_notes: locationNotes.trim() || undefined,
+        gps_lat: gps?.lat,
+        gps_lng: gps?.lng,
+        asset_id: linkedAsset?.id,
+      });
+
+      for (const p of photos) {
+        const optimized = await compressImageFile(p.file);
+        await api.uploadPhoto(detail.id, optimized, "before", "Initial reported condition");
+      }
+
+      const refreshed = await api.getComplaint(detail.id);
+      setCreatedTicket(refreshed);
+      onSubmitted(refreshed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit complaint.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (createdTicket) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-teal-200 bg-white p-6 shadow-sm text-center space-y-5">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-teal-50 text-teal-600">
+          <CheckCircle2 className="h-8 w-8" />
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+            Complaint Registered Successfully
+          </p>
+          <h2 className="mt-1 font-mono text-2xl font-bold text-slate-900">
+            {createdTicket.complaint_code}
+          </h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Routed to <strong>{createdTicket.target_department?.name}</strong> for manager
+            verification. You will receive alerts as status progresses.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-100 bg-slate-50 p-4 text-left text-xs space-y-1.5">
+          <div className="flex justify-between">
+            <span className="text-slate-500">Issue</span>
+            <span className="font-semibold text-slate-900">{createdTicket.title}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Category</span>
+            <span className="font-medium text-slate-800">{createdTicket.category?.name}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Location</span>
+            <span className="font-medium text-slate-800">
+              {createdTicket.location_building} · {createdTicket.location_floor} ·{" "}
+              {createdTicket.location_room}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Photos Uploaded</span>
+            <span className="font-medium text-slate-800">{createdTicket.photos.length}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <button
+            type="button"
+            onClick={() => onOpenComplaint(createdTicket.id)}
+            className="flex-1 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+          >
+            Track Complaint Timeline
+          </button>
+          <button
+            type="button"
+            onClick={resetForm}
+            className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Report Another Issue
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5">
+      {/* Auto-populated Employee Master Strip (Proposal Section 5) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Submitting As (Auto-Populated)
+          </p>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-bold text-slate-900">{currentUser.full_name}</span>
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
+              {currentUser.employee_id}
+            </span>
+            <span className="text-xs text-slate-500">
+              · {currentUser.department?.name} ({currentUser.designation})
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setQrOpen(true)}
+          className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+        >
+          <QrCode className="h-4 w-4" />
+          Scan Asset QR Code
+        </button>
+      </div>
+
+      {linkedAsset && (
+        <div className="flex items-center justify-between rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
+          <div className="flex items-center gap-2">
+            <QrCode className="h-4 w-4 text-teal-700 shrink-0" />
+            <span>
+              Asset linked: <strong>{linkedAsset.name}</strong> (
+              <span className="font-mono">{linkedAsset.asset_code}</span>) — location &amp; category
+              pre-filled.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLinkedAsset(null)}
+            className="rounded-md p-1 text-teal-700 hover:bg-teal-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Critical Safety / Electrical Emergency Notice (Proposal Section 9) */}
+      {showSafetyEmergencyBanner && (
+        <div className="flex items-start gap-3 rounded-2xl border border-red-300 bg-red-50 p-4 text-red-900 shadow-xs">
+          <AlertOctagon className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
+          <div className="text-xs leading-relaxed">
+            <div className="font-bold uppercase tracking-wide text-red-700">
+              Emergency Safety &amp; Electrical Procedure Notice
+            </div>
+            <p className="mt-1">
+              {triage?.safety_message ||
+                "For critical safety or electrical hazards (fire, sparks, exposed wiring, electric shock, blocked exits), please follow the company Emergency Reporting Procedure and notify Security/EHS Desk (Ext. 911) immediately alongside logging this digital ticket."}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
+        {/* Category Selector */}
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
+            1. Complaint Category
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {categories.map((cat) => {
+              const active = cat.id === categoryId;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryId(cat.id)}
+                  className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                    active
+                      ? "border-blue-600 bg-blue-50/70 text-blue-900 ring-2 ring-blue-100"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                  }`}
+                >
+                  <div
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                      active ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    <CategoryIcon icon={cat.icon} className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold">{cat.name}</div>
+                    <div className="truncate text-[10px] text-slate-500">
+                      {cat.default_department?.code || "GEN"}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Title & Description */}
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+            2. Issue Summary &amp; Details
+          </label>
+          <input
+            type="text"
+            required
+            minLength={4}
+            maxLength={200}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Short summary (e.g., Water leaking under 2nd floor washroom sink)"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+          />
+          <textarea
+            required
+            minLength={8}
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Describe what happened, when it started, and any relevant observations..."
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+          />
+
+          {triage && triage.suggested_category_id && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-900">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                <span>
+                  Smart Triage Suggestion: <strong>{triage.suggested_category_name}</strong> ·{" "}
+                  <span className="uppercase font-semibold">{triage.suggested_priority}</span>{" "}
+                  <span className="text-indigo-700/80">({triage.confidence_note})</span>
+                </span>
+              </div>
+              {(triage.suggested_category_id !== categoryId ||
+                triage.suggested_priority !== priority) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (triage.suggested_category_id) setCategoryId(triage.suggested_category_id);
+                    setPriority(triage.suggested_priority);
+                  }}
+                  className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                >
+                  Apply Suggestion
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Priority */}
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            3. Priority Level (Manager confirms during verification)
+          </label>
+          <div className="grid grid-cols-4 gap-2">
+            {(["low", "medium", "high", "critical"] as Priority[]).map((p) => {
+              const active = priority === p;
+              const meta = PRIORITY_META[p];
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPriority(p)}
+                  className={`rounded-xl border py-2 text-xs font-semibold transition-all ${
+                    active
+                      ? "border-slate-900 bg-slate-900 text-white shadow-xs"
+                      : `${meta.badgeClass} hover:opacity-90`
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Location Identification */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <MapPin className="h-3.5 w-3.5" />
+              4. Exact Location
+            </label>
+            <button
+              type="button"
+              onClick={captureGps}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+            >
+              <LocateFixed className="h-3.5 w-3.5" />
+              {gps ? `GPS: ${gps.lat}, ${gps.lng}` : "Attach Optional GPS"}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              type="text"
+              required
+              value={building}
+              onChange={(e) => setBuilding(e.target.value)}
+              placeholder="Building / Site (e.g., HQ Tower A)"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="text"
+              required
+              value={floor}
+              onChange={(e) => setFloor(e.target.value)}
+              placeholder="Floor (e.g., Floor 3)"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="text"
+              required
+              value={room}
+              onChange={(e) => setRoom(e.target.value)}
+              placeholder="Room / Area (e.g., Conf Room B-302)"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="text"
+              value={workstation}
+              onChange={(e) => setWorkstation(e.target.value)}
+              placeholder="Workstation / Equipment ID (optional)"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Photo Evidence */}
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+            5. Photo Evidence (Camera Capture or Upload · max 5)
+          </label>
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Camera className="h-4 w-4" />
+              Open Live Camera
+            </button>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+              <Upload className="h-4 w-4" />
+              Upload from Gallery
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) addPhotoFiles(e.target.files);
+                }}
+              />
+            </label>
+          </div>
+
+          {photos.length > 0 && (
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 pt-1">
+              {photos.map((p) => (
+                <div
+                  key={p.id}
+                  className="group relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+                >
+                  <img src={p.previewUrl} alt="Preview" className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => removePhoto(p.id)}
+                    className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 p-1 text-white hover:bg-rose-600"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
+        >
+          <Send className="h-4 w-4" />
+          {submitting ? "Submitting Complaint..." : "Submit Complaint"}
+        </button>
+      </form>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => addPhotoFiles([file])}
+      />
+
+      <QrScannerModal
+        open={qrOpen}
+        assets={assets}
+        onClose={() => setQrOpen(false)}
+        onDetected={handleQrDetected}
+      />
+    </div>
+  );
+}
