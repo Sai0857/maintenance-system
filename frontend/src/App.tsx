@@ -15,6 +15,7 @@ import {
   LogOut,
   MapPin,
   Monitor,
+  MoreHorizontal,
   Plus,
   QrCode,
   RefreshCw,
@@ -62,7 +63,8 @@ type NavSection =
   | "assets"
   | "admin"
   | "alerts"
-  | "profile";
+  | "profile"
+  | "more";
 
 export default function App() {
   const [user, setUser] = useState<Employee | null>(null);
@@ -93,6 +95,13 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const contentRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+    setNotifPopoverOpen(false);
+  }, [section]);
 
   // Change password state
   const [currentPwd, setCurrentPwd] = useState("");
@@ -330,7 +339,7 @@ export default function App() {
               </span>
             </div>
 
-            <h3 className="mt-2 text-sm font-bold text-slate-900">{c.title}</h3>
+            <h3 className="mt-2 wrap-anywhere text-sm font-bold text-slate-900">{c.title}</h3>
             <p className="mt-1 line-clamp-1 text-xs text-slate-500">{c.description}</p>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
@@ -351,10 +360,10 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
                 {c.assigned_technician && (
-                  <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
-                    <Wrench className="h-3 w-3" />
+                  <span className="inline-flex min-w-0 items-center gap-1 wrap-anywhere text-teal-700 font-medium">
+                    <Wrench className="h-3 w-3 shrink-0" />
                     {c.assigned_technician.full_name}
                   </span>
                 )}
@@ -378,6 +387,21 @@ export default function App() {
   };
 
   const renderMainContent = () => {
+    if (section === "more") {
+      return (
+        <nav aria-label="More workspace pages" className="mx-auto max-w-xl space-y-2">
+          {[...navItems.slice(3), { id: "profile" as const, label: "Profile", icon: User, show: true }]
+            .filter((item) => item.show)
+            .map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" onClick={() => setSection(id)}
+                className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 text-left text-sm font-semibold text-slate-800 hover:bg-blue-50">
+                <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-blue-700" />
+                {label}
+              </button>
+            ))}
+        </nav>
+      );
+    }
     if (section === "report") {
       return (
         <ReportIssueView
@@ -532,6 +556,7 @@ export default function App() {
               setPwdBusy(true);
               try {
                 const res = await api.changePassword(currentPwd, newPwd);
+                setStoredToken(res.access_token);
                 setCurrentPwd("");
                 setNewPwd("");
                 setPwdMsg({ type: "ok", text: res.message });
@@ -663,7 +688,7 @@ export default function App() {
             )}
 
             {/* Role KPI Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 gap-3 @min-[36rem]:grid-cols-4">
               {user.role === "employee" ? (
                 <>
                   <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
@@ -692,22 +717,24 @@ export default function App() {
 
         {/* Filter Bar */}
         <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[200px]">
+          <div className="grid grid-cols-2 items-center gap-2.5 @min-[42rem]:flex @min-[42rem]:flex-wrap">
+            <div className="relative col-span-2 min-w-0 @min-[42rem]:flex-1 @min-[42rem]:basis-52">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Search ID, issue, building or room..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+                aria-label="Search complaints"
+                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
               />
             </div>
 
             <select
+              aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+              className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value="">All Statuses</option>
               <option value="submitted,under_verification,more_info_required,reopened">
@@ -722,9 +749,10 @@ export default function App() {
             </select>
 
             <select
+              aria-label="Filter by category"
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(Number(e.target.value))}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+              className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value={0}>All Categories</option>
               {categories.map((c) => (
@@ -735,9 +763,10 @@ export default function App() {
             </select>
 
             <select
+              aria-label="Filter by priority"
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+              className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value="">All Priorities</option>
               <option value="critical">Critical</option>
@@ -796,7 +825,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-100 text-slate-900">
       {/* Toast Banner */}
       {toast && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
+        <div className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-50 mx-auto w-fit max-w-[calc(100%-1.5rem)] wrap-anywhere rounded-xl md:bottom-6 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
           {toast}
         </div>
       )}
@@ -805,8 +834,8 @@ export default function App() {
       <div
         className={
           mobilePreview
-            ? "mx-auto my-4 flex h-[calc(100vh-2rem)] w-full max-w-[430px] flex-col overflow-hidden rounded-[2.2rem] border-[8px] border-slate-900 bg-slate-50 shadow-2xl"
-            : "flex min-h-screen"
+            ? "relative mx-auto flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-slate-50 md:my-4 md:h-[calc(100dvh-2rem)] md:rounded-[2.2rem] md:border-[8px] md:border-slate-900 md:shadow-2xl"
+            : "flex h-dvh flex-col md:h-auto md:min-h-dvh md:flex-row"
         }
       >
         {/* Desktop Sidebar (hidden in mobile viewport or mobilePreview) */}
@@ -878,14 +907,14 @@ export default function App() {
         )}
 
         {/* Main Column */}
-        <div className="flex flex-1 flex-col min-w-0 bg-slate-50">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-50">
           {/* Top Header */}
-          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 sm:px-6 py-3 backdrop-blur-xs no-print">
-            <div className="flex items-center gap-2.5">
+          <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:px-5 no-print">
+            <div className="flex min-w-0 items-center gap-2.5">
               <div
                 className={`${
                   mobilePreview ? "flex" : "flex md:hidden"
-                } h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white`}
+                } h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white`}
               >
                 <Building2 className="h-4 w-4" />
               </div>
@@ -926,7 +955,7 @@ export default function App() {
               </button>
 
               {/* Notification Bell */}
-              <div className="relative" ref={notifContainerRef}>
+              <div className={mobilePreview ? "hidden" : "relative hidden md:block"} ref={notifContainerRef}>
                 <button
                   type="button"
                   aria-label="Toggle Notifications"
@@ -1002,8 +1031,9 @@ export default function App() {
 
           {/* Content Scroll Area */}
           <main
-            className={`flex-1 overflow-y-auto p-4 sm:p-6 ${
-              mobilePreview ? "pb-20" : "pb-24 md:pb-8"
+            ref={contentRef}
+            className={`@container min-h-0 min-w-0 flex-1 overscroll-y-contain p-3 sm:p-5 ${
+              mobilePreview ? "overflow-y-auto md:p-3" : "overflow-y-auto md:overflow-y-visible"
             }`}
           >
             {loadError && (
@@ -1023,9 +1053,10 @@ export default function App() {
 
           {/* Mobile Bottom Navigation Bar */}
           <nav
+            aria-label="Mobile navigation"
             className={`${
               mobilePreview ? "flex" : "flex md:hidden"
-            } sticky bottom-0 z-30 border-t border-slate-200 bg-white px-2 py-1.5 justify-around no-print`}
+            } z-30 shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] no-print`}
           >
             {[
               { id: "home", label: "Home", icon: Home },
@@ -1036,23 +1067,25 @@ export default function App() {
                 icon: ClipboardList,
               },
               { id: "alerts", label: "Alerts", icon: Bell, badge: unreadCount },
-              { id: "profile", label: "Profile", icon: User },
+              { id: "more", label: "More", icon: MoreHorizontal },
             ].map((tab) => {
               const Icon = tab.icon;
-              const active = section === tab.id;
+              const active = section === tab.id ||
+                (tab.id === "more" && ["assets", "analytics", "admin", "profile"].includes(section));
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setSection(tab.id as NavSection)}
-                  className={`relative flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-semibold ${
-                    active ? "text-blue-600" : "text-slate-500"
+                  aria-current={active ? "page" : undefined}
+                  className={`relative flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-semibold ${
+                    active ? "bg-blue-50 text-blue-700" : "text-slate-600"
                   }`}
                 >
                   <Icon className="h-5 w-5" />
                   {tab.badge ? (
-                    <span className="absolute right-1.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
-                      {tab.badge}
+                    <span className="absolute left-1/2 top-0.5 ml-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                      {tab.badge > 99 ? "99+" : tab.badge}
                     </span>
                   ) : null}
                   {tab.label}
@@ -1061,17 +1094,17 @@ export default function App() {
             })}
           </nav>
         </div>
+        {/* Complaint Detail & Action Modal */}
+        <ComplaintDetailModal
+          complaintId={selectedComplaintId}
+          inMobilePreview={mobilePreview}
+          currentUser={user}
+          departments={departments}
+          technicians={technicians}
+          onClose={() => setSelectedComplaintId(null)}
+          onUpdated={() => loadWorkspaceData(user)}
+        />
       </div>
-
-      {/* Complaint Detail & Action Modal */}
-      <ComplaintDetailModal
-        complaintId={selectedComplaintId}
-        currentUser={user}
-        departments={departments}
-        technicians={technicians}
-        onClose={() => setSelectedComplaintId(null)}
-        onUpdated={() => loadWorkspaceData(user)}
-      />
     </div>
   );
 }

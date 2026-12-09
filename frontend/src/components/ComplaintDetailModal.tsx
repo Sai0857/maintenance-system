@@ -42,6 +42,7 @@ import { PriorityBadge, StatusBadge, StatusPipeline } from "./StatusPipeline";
 
 interface ComplaintDetailModalProps {
   complaintId: number | null;
+  inMobilePreview: boolean;
   currentUser: Employee;
   departments: Department[];
   technicians: Employee[];
@@ -51,6 +52,7 @@ interface ComplaintDetailModalProps {
 
 export function ComplaintDetailModal({
   complaintId,
+  inMobilePreview,
   currentUser,
   departments,
   technicians,
@@ -196,10 +198,10 @@ export function ComplaintDetailModal({
   const afterPhotos = complaint?.photos.filter((p) => p.photo_type === "after") || [];
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-3xl flex-col bg-slate-50 shadow-2xl">
+    <div role="dialog" aria-modal="true" aria-labelledby="complaint-detail-title" className={(inMobilePreview ? "absolute" : "fixed") + " inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs"}>
+      <div className="@container flex h-full min-w-0 w-full max-w-3xl flex-col bg-slate-50 shadow-2xl">
         {/* Sticky Top Bar */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-200 bg-white px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 @min-[36rem]:px-5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm font-bold text-blue-700">
@@ -220,21 +222,22 @@ export function ComplaintDetailModal({
                 </span>
               )}
             </div>
-            <h2 className="mt-1 truncate text-base font-bold text-slate-900">
+            <h2 id="complaint-detail-title" className="mt-1 wrap-anywhere text-base font-bold text-slate-900">
               {complaint?.title || "Loading complaint..."}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="ml-3 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            aria-label="Close complaint details"
+            className="grid size-11 shrink-0 place-items-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] @min-[36rem]:p-5">
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
               {error}
@@ -254,15 +257,15 @@ export function ComplaintDetailModal({
                 {/* Tabs */}
                 <div className="flex gap-1 rounded-xl border border-slate-200 bg-white p-1">
                   {[
-                    { id: "workflow", label: "Details & Actions", icon: Wrench },
+                    { id: "workflow", label: "Details", icon: Wrench },
                     {
                       id: "photos",
-                      label: `Evidence Photos (${complaint.photos.length})`,
+                      label: `Photos (${complaint.photos.length})`,
                       icon: ImageIcon,
                     },
                     {
                       id: "history",
-                      label: `Audit Trail & Notes (${complaint.status_history.length})`,
+                      label: `History (${complaint.status_history.length})`,
                       icon: History,
                     },
                   ].map((tab) => {
@@ -273,7 +276,7 @@ export function ComplaintDetailModal({
                         key={tab.id}
                         type="button"
                         onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                        className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
+                        className={`flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1 text-xs font-semibold transition-colors ${
                           active
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-slate-600 hover:bg-slate-50"
@@ -294,7 +297,7 @@ export function ComplaintDetailModal({
                         {complaint.description}
                       </p>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs">
+                      <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs">
                         <div className="flex items-start gap-2">
                           <UserCheck className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
                           <div>
@@ -306,6 +309,17 @@ export function ComplaintDetailModal({
                               {complaint.reporter_department?.name} ·{" "}
                               {formatDateTime(complaint.created_at)}
                             </div>
+                            {(currentUser.id === complaint.assigned_technician?.id ||
+                              currentUser.id === complaint.reporter?.id) && (
+                              <div className="mt-1 grid gap-0.5 break-all text-blue-700">
+                                {complaint.contact_email && (
+                                  <a href={`mailto:${complaint.contact_email}`}>{complaint.contact_email}</a>
+                                )}
+                                {complaint.contact_phone && (
+                                  <a href={`tel:${complaint.contact_phone}`}>{complaint.contact_phone}</a>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -343,6 +357,18 @@ export function ComplaintDetailModal({
                               {complaint.assigned_technician
                                 ? `${complaint.assigned_technician.full_name} (${complaint.assigned_team})`
                                 : "Unassigned"}
+                            </div>
+                            {complaint.approved_at && complaint.assigned_technician && (
+                              <div className="mt-1 grid gap-0.5 break-all text-blue-700">
+                                <a href={`mailto:${complaint.assigned_technician.email}`}>{complaint.assigned_technician.email}</a>
+                                {complaint.assigned_technician.phone && (
+                                  <a href={`tel:${complaint.assigned_technician.phone}`}>{complaint.assigned_technician.phone}</a>
+                                )}
+                              </div>
+                            )}
+                            <div className="mt-1 text-slate-500">
+                              {complaint.approved_at && <div>Approved {formatDateTime(complaint.approved_at)}</div>}
+                              {complaint.resolved_at && <div>Work completed {formatDateTime(complaint.resolved_at)}</div>}
                             </div>
                           </div>
                         </div>
@@ -618,7 +644,7 @@ export function ComplaintDetailModal({
                         <div className="text-xs font-bold uppercase tracking-wider text-indigo-700">
                           Manager Verification Panel
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 text-xs">
                           <div>
                             <label className="block font-semibold text-slate-600 mb-1">
                               Confirm Priority
@@ -762,7 +788,7 @@ export function ComplaintDetailModal({
                             ? "Reassign Technical Support"
                             : "Assign to Technical Support"}
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 text-xs">
                           <select
                             value={selectedTechPk}
                             onChange={(e) => setSelectedTechPk(Number(e.target.value))}
@@ -824,7 +850,7 @@ export function ComplaintDetailModal({
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 text-xs">
                           <div>
                             <label className="block font-semibold text-slate-600 mb-1">
                               Parts / Materials Required
@@ -1077,7 +1103,7 @@ export function ComplaintDetailModal({
                         <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-teal-700">
                           Before vs. After Completion Comparison
                         </h3>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3">
                           <div className="space-y-1.5">
                             <span className="inline-block rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700">
                               Before (Reported)
@@ -1151,7 +1177,7 @@ export function ComplaintDetailModal({
                         No photographs attached to this complaint yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3">
                         {complaint.photos.map((photo) => (
                           <div
                             key={photo.id}

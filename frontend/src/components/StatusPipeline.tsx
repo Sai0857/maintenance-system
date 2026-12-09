@@ -114,16 +114,16 @@ export function StatusPipeline({ status }: { status: ComplaintStatus }) {
   const activeIndex = getPipelineStageIndex(status);
 
   return (
-    <div className="w-full overflow-x-auto pb-1">
-      <div className="flex min-w-[540px] items-center justify-between gap-1">
+    <div className="w-full">
+      <div className="grid grid-cols-2 gap-2 @min-[32rem]:flex @min-[32rem]:items-center @min-[32rem]:gap-1">
         {PIPELINE_STEPS.map((step, idx) => {
           const isCompleted = idx < activeIndex || (status === "closed" && idx === 6);
           const isCurrent = idx === activeIndex && status !== "closed";
           return (
             <React.Fragment key={step.key}>
-              <div className="flex flex-col items-center gap-1.5 text-center">
+              <div className="flex min-w-0 items-center gap-2 @min-[32rem]:flex-col @min-[32rem]:gap-1.5 @min-[32rem]:text-center">
                 <div
-                  className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-semibold transition-colors ${
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold transition-colors ${
                     isCompleted
                       ? "border-teal-600 bg-teal-600 text-white"
                       : isCurrent
@@ -140,7 +140,7 @@ export function StatusPipeline({ status }: { status: ComplaintStatus }) {
                   )}
                 </div>
                 <span
-                  className={`whitespace-nowrap text-[11px] font-medium ${
+                  className={`text-[11px] font-medium ${
                     isCompleted
                       ? "text-teal-700"
                       : isCurrent
@@ -153,7 +153,7 @@ export function StatusPipeline({ status }: { status: ComplaintStatus }) {
               </div>
               {idx < PIPELINE_STEPS.length - 1 && (
                 <div
-                  className={`mb-5 h-0.5 flex-1 rounded ${
+                  className={`mb-5 hidden h-0.5 flex-1 rounded @min-[32rem]:block ${
                     idx < activeIndex ? "bg-teal-500" : "bg-slate-200"
                   }`}
                 />

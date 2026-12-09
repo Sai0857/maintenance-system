@@ -36,11 +36,15 @@ export function AdminConsoleView({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [resetEmployee, setResetEmployee] = useState<Employee | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
 
   // Create Employee Form
   const [empId, setEmpId] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
   const [deptId, setDeptId] = useState<number>(departments[0]?.id || 1);
   const [designation, setDesignation] = useState("");
   const [role, setRole] = useState<UserRole>("employee");
@@ -87,6 +91,23 @@ export function AdminConsoleView({
     setTimeout(() => setSuccess(null), 4000);
   };
 
+  const handleResetPassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!resetEmployee || resetBusy) return;
+    setResetBusy(true);
+    setError(null);
+    try {
+      const result = await api.adminResetPassword(resetEmployee.id, resetPassword);
+      setResetEmployee(null);
+      setResetPassword("");
+      flashSuccess(result.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reset the password.");
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -94,6 +115,7 @@ export function AdminConsoleView({
         employee_id: empId,
         full_name: fullName,
         email,
+        phone: phone.trim() || undefined,
         department_id: deptId,
         designation: designation || "Staff",
         role,
@@ -104,6 +126,7 @@ export function AdminConsoleView({
       setEmpId("");
       setFullName("");
       setEmail("");
+      setPhone("");
       setDesignation("");
       await loadAdminData();
       flashSuccess("Employee account provisioned successfully.");
@@ -218,7 +241,7 @@ export function AdminConsoleView({
               <Plus className="h-3.5 w-3.5" />
               Add Employee / Role Account
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-1 @min-[32rem]:grid-cols-2 @min-[48rem]:grid-cols-4 gap-3 text-xs">
               <input
                 required
                 value={empId}
@@ -239,6 +262,15 @@ export function AdminConsoleView({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Work Email"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+              />
+              <input
+                type="tel"
+                aria-label="Work phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                maxLength={40}
+                placeholder="Work Phone (optional)"
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
               />
               <select
@@ -287,7 +319,7 @@ export function AdminConsoleView({
               </button>
             </div>
             {role === "technician" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+              <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 text-xs pt-1">
                 <input
                   value={teamName}
                   onChange={(e) => setTeamName(e.target.value)}
@@ -328,6 +360,7 @@ export function AdminConsoleView({
                         <div className="text-slate-500">
                           {e.designation} · {e.email}
                         </div>
+                        {e.phone && <div className="text-slate-500">{e.phone}</div>}
                       </td>
                       <td className="py-3 px-4 text-slate-700">{e.department?.name}</td>
                       <td className="py-3 px-4">
@@ -348,7 +381,18 @@ export function AdminConsoleView({
                           {e.is_active ? "Active" : "Disabled"}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="space-x-2 py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          disabled={resetBusy}
+                          onClick={() => {
+                            setResetEmployee(e);
+                            setResetPassword("");
+                          }}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Reset password
+                        </button>
                         <button
                           type="button"
                           onClick={async () => {
@@ -365,6 +409,27 @@ export function AdminConsoleView({
                 </tbody>
               </table>
             </div>
+            {resetEmployee && (
+              <form onSubmit={handleResetPassword} className="space-y-3 border-t border-slate-200 p-4">
+                <label htmlFor="admin-reset-password" className="block text-sm font-semibold text-slate-900">
+                  New password for {resetEmployee.full_name} ({resetEmployee.employee_id})
+                </label>
+                <p className="text-xs text-slate-600">Verify the employee’s identity before resetting their password.</p>
+                <input id="admin-reset-password" type="password" autoComplete="new-password"
+                  minLength={8} maxLength={72} required readOnly={resetBusy} value={resetPassword}
+                  onChange={(event) => setResetPassword(event.target.value)}
+                  className="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <div className="flex gap-2">
+                  <button type="submit" disabled={resetBusy} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">
+                    {resetBusy ? "Resetting…" : "Set password"}
+                  </button>
+                  <button type="button" disabled={resetBusy} onClick={() => {
+                    setResetEmployee(null);
+                    setResetPassword("");
+                  }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold">Cancel</button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -373,7 +438,7 @@ export function AdminConsoleView({
         <div className="space-y-4">
           <form
             onSubmit={handleCreateDept}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-xs"
+            className="grid grid-cols-1 @min-[32rem]:grid-cols-2 @min-[48rem]:grid-cols-4 gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-xs"
           >
             <input
               required
@@ -403,7 +468,7 @@ export function AdminConsoleView({
             </button>
           </form>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 @min-[56rem]:grid-cols-3 gap-3">
             {departments.map((d) => (
               <div
                 key={d.id}
@@ -435,7 +500,7 @@ export function AdminConsoleView({
             <h3 className="font-bold uppercase tracking-wider text-slate-500">
               Add Configurable Complaint Category &amp; Auto-Routing Rule
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 @min-[32rem]:grid-cols-2 @min-[48rem]:grid-cols-4 gap-3">
               <input
                 required
                 value={cName}
@@ -477,7 +542,7 @@ export function AdminConsoleView({
             </label>
           </form>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @min-[44rem]:grid-cols-2 gap-3">
             {allCategories.map((cat) => (
               <div
                 key={cat.id}

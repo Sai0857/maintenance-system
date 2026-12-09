@@ -82,7 +82,7 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
           <div className="flex items-center gap-2">
             <Camera className="h-4 w-4 text-blue-600" />
@@ -91,7 +91,8 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            aria-label="Close camera dialog"
+            className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-4 w-4" />
           </button>
@@ -109,7 +110,7 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
           </div>
           <canvas ref={canvasRef} className="hidden" />
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-stretch gap-2">
             <button
               type="button"
               disabled={!streaming}
@@ -228,7 +229,7 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
           <div className="flex items-center gap-2">
             <QrCode className="h-4 w-4 text-blue-600" />
@@ -237,7 +238,8 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            aria-label="Close camera dialog"
+            className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-4 w-4" />
           </button>
@@ -271,7 +273,8 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               placeholder="Enter asset tag e.g. AST-HVAC-01"
-              className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              aria-label="Asset tag"
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
             />
             <button
               type="submit"

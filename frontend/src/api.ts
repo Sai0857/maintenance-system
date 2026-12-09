@@ -69,13 +69,29 @@ export const api = {
 
   me: () => request<Employee>("/api/auth/me"),
 
+  authOptions: () => request<{
+    departments: Pick<Department, "id" | "name">[];
+    demo: { employee_id: string; password: string } | null;
+  }>("/api/auth/options"),
+
+  register: (payload: {
+    employee_id: string; full_name: string; email: string; department_id: number; password: string;
+  }) => request<{ message: string }>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  }),
+
+  forgotPassword: (employee_id: string, email: string) =>
+    request<{ message: string }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ employee_id, email }),
+    }),
+
   changePassword: (current_password: string, new_password: string) =>
-    request<{ message: string }>("/api/auth/change-password", {
+    request<{ message: string; access_token: string }>("/api/auth/change-password", {
       method: "POST",
       body: JSON.stringify({ current_password, new_password }),
     }),
-
-  demoAccounts: () => request<Employee[]>("/api/auth/demo-accounts"),
 
   // Meta
   categories: (includeInactive = false) =>
@@ -116,6 +132,8 @@ export const api = {
     }),
 
   createComplaint: (payload: {
+    contact_email: string;
+    contact_phone: string;
     category_id: number;
     title: string;
     description: string;
@@ -272,6 +290,11 @@ export const api = {
 
   // Admin
   adminEmployees: () => request<Employee[]>("/api/admin/employees"),
+  adminResetPassword: (employeeId: number, password: string) =>
+    request<{ message: string }>(`/api/admin/employees/${employeeId}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
   adminCreateEmployee: (payload: {
     employee_id: string;
     full_name: string;

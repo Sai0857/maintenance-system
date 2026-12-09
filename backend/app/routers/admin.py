@@ -29,6 +29,7 @@ from app.schemas import (
     EmployeeCreate,
     EmployeeSummary,
     EmployeeUpdate,
+    NewPasswordRequest,
     SlaRuleOut,
     SlaRuleUpdate,
 )
@@ -292,6 +293,23 @@ def admin_update_employee(
     db.commit()
     db.refresh(emp)
     return EmployeeSummary.model_validate(emp)
+
+
+@admin_router.post("/employees/{emp_pk}/reset-password")
+def admin_reset_password(
+    emp_pk: int,
+    payload: NewPasswordRequest,
+    admin: Employee = Depends(require_roles(UserRole.ADMIN.value)),
+    db: Session = Depends(get_db),
+):
+    if emp_pk == admin.id:
+        raise HTTPException(status_code=400, detail="Use Change Password in your profile.")
+    employee = db.get(Employee, emp_pk)
+    if employee is None:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+    employee.password_hash = hash_password(payload.password)
+    db.commit()
+    return {"message": "Password reset. Share the new password with the verified employee."}
 
 
 @admin_router.post("/departments", response_model=DepartmentOut, status_code=status.HTTP_201_CREATED)

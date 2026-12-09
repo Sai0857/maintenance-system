@@ -1,13 +1,85 @@
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.database import get_db
-from app.models import Employee
-from app.schemas import ChangePasswordRequest, EmployeeSummary, LoginRequest, TokenResponse
-from app.security import create_access_token, get_current_user, hash_password, verify_password
+from app.models import Department, Employee, Notification, UserRole, utcnow
+from app.schemas import AccountIdentity, ChangePasswordRequest, EmployeeSummary, LoginRequest, RegistrationRequest, TokenResponse
+from app.security import create_access_token, get_current_user, hash_password, password_fingerprint, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+
+
+@router.get("/options")
+def auth_options(db: Session = Depends(get_db)):
+    departments = db.query(Department).filter(Department.is_active.is_(True)).order_by(Department.name).all()
+    demo = None
+    if settings.environment == "development":
+        account = db.query(Employee).filter_by(
+            employee_id="EMP-1001", email="aarav.patel@ecmms.local", is_active=True,
+        ).first()
+        if account and account.role == UserRole.EMPLOYEE.value and verify_password("Pass@123", account.password_hash):
+            demo = {"employee_id": account.employee_id, "password": "Pass@123"}
+    return {"departments": [{"id": d.id, "name": d.name} for d in departments], "demo": demo}
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED)
+def register(payload: RegistrationRequest, db: Session = Depends(get_db)):
+    department = db.query(Department).filter_by(id=payload.department_id, is_active=True).first()
+    if department is None:
+        raise HTTPException(status_code=422, detail="Select an active department.")
+    employee_id = payload.employee_id.upper()
+    email = payload.email.lower()
+    db.add(Employee(
+        employee_id=employee_id,
+        full_name=payload.full_name,
+        email=email,
+        department_id=department.id,
+        designation="Staff",
+        role=UserRole.EMPLOYEE.value,
+        password_hash=hash_password(payload.password),
+        is_active=False,
+    ))
+    try:
+        db.flush()
+        admins = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True).all()
+        db.add_all([
+            Notification(recipient_pk=admin.id, event_type="account_registration_requested",
+                         title="New account awaiting approval",
+                         message=f"Verify the identity of employee {employee_id} before enabling their account.")
+            for admin in admins
+        ])
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That Employee ID or email is already in use.") from exc
+    return {"message": "Registration submitted. An administrator must enable your account before you can sign in."}
+
+
+@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(payload: AccountIdentity, db: Session = Depends(get_db)):
+    account = db.query(Employee).filter_by(
+        employee_id=payload.employee_id.upper(), email=payload.email.lower(), is_active=True,
+    ).first()
+    if account:
+        message = f"Employee {account.employee_id} requested a password reset. Verify their identity before resetting it."
+        recent = db.query(Notification.id).filter(
+            Notification.event_type == "password_reset_requested",
+            Notification.message == message,
+            Notification.created_at >= utcnow() - timedelta(hours=1),
+        ).first()
+        if recent is None:
+            admins = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True).all()
+            db.add_all([
+                Notification(recipient_pk=admin.id, event_type="password_reset_requested",
+                             title="Password reset requested", message=message)
+                for admin in admins
+            ])
+            db.commit()
+    return {"message": "If the details match an active account, an administrator will receive your reset request."}
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -34,7 +106,9 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             detail="This employee account has been deactivated. Contact System Admin.",
         )
 
-    token = create_access_token({"sub": user.employee_id, "role": user.role})
+    token = create_access_token({
+        "sub": user.employee_id, "role": user.role, "pwd": password_fingerprint(user.password_hash),
+    })
     return TokenResponse(
         access_token=token,
         user=EmployeeSummary.model_validate(user),
@@ -59,24 +133,6 @@ def get_me(
     return EmployeeSummary.model_validate(user)
 
 
-@router.get("/demo-accounts", response_model=list[EmployeeSummary])
-def get_demo_accounts(db: Session = Depends(get_db)):
-    if settings.environment != "development":
-        return []
-    users = (
-        db.query(Employee)
-        .options(
-            joinedload(Employee.department),
-            joinedload(Employee.manager_profile),
-            joinedload(Employee.technician_profile),
-        )
-        .filter(Employee.is_active.is_(True))
-        .order_by(Employee.id.asc())
-        .all()
-    )
-    return [EmployeeSummary.model_validate(u) for u in users]
-
-
 @router.post("/change-password")
 def change_password(
     payload: ChangePasswordRequest,
@@ -95,4 +151,8 @@ def change_password(
         )
     current_user.password_hash = hash_password(payload.new_password)
     db.commit()
-    return {"message": "Password updated successfully."}
+    token = create_access_token({
+        "sub": current_user.employee_id, "role": current_user.role,
+        "pwd": password_fingerprint(current_user.password_hash),
+    })
+    return {"message": "Password updated successfully.", "access_token": token}

@@ -286,6 +286,37 @@ class Complaint(Base):
     feedback: Mapped[Optional["Feedback"]] = relationship(
         "Feedback", back_populates="complaint", uselist=False, cascade="all, delete-orphan"
     )
+    contact_override: Mapped[Optional["ComplaintContact"]] = relationship(
+        cascade="all, delete-orphan", single_parent=True
+    )
+
+    @property
+    def contact_email(self) -> Optional[str]:
+        if self.contact_override and self.contact_override.email:
+            return self.contact_override.email
+        return self.reporter.email if self.reporter else None
+
+    @property
+    def contact_phone(self) -> Optional[str]:
+        if self.contact_override and self.contact_override.phone:
+            return self.contact_override.phone
+        return self.reporter.phone if self.reporter else None
+
+    @property
+    def approved_at(self) -> Optional[datetime]:
+        return next(
+            (entry.created_at for entry in reversed(self.status_history)
+             if entry.new_status == ComplaintStatus.APPROVED.value),
+            None,
+        )
+
+
+class ComplaintContact(Base):
+    __tablename__ = "complaint_contacts"
+
+    complaint_id: Mapped[int] = mapped_column(ForeignKey("complaints.id"), primary_key=True)
+    email: Mapped[Optional[str]] = mapped_column(String(180))
+    phone: Mapped[Optional[str]] = mapped_column(String(40))
 
 
 class ComplaintPhoto(Base):
