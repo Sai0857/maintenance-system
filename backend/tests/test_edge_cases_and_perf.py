@@ -85,6 +85,48 @@ def test_auth_security_and_password_change(client: TestClient):
     assert client.post("/api/auth/login", json={"employee_id": "EMP-1002", "password": "NewPass@456"}).status_code == 200
 
 
+def test_registration_approval_and_admin_password_recovery(client: TestClient):
+    options = client.get("/api/auth/options").json()
+    assert options["demo"]["employee_id"] == "EMP-1001"
+    account = {
+        "employee_id": "EMP-TEST",
+        "full_name": "New Employee",
+        "email": "new.employee@example.com",
+        "department_id": options["departments"][0]["id"],
+        "password": "InitialPass123",
+        "role": "admin",
+    }
+    login = {key: account[key] for key in ("employee_id", "password")}
+    identity = {key: account[key] for key in ("employee_id", "email")}
+    assert client.post("/api/auth/register", json=account).status_code == 201
+    assert client.post("/api/auth/register", json=account).status_code == 409
+    assert client.post("/api/auth/login", json=login).status_code == 403
+
+    admin = _login(client, "ADM-0001")
+    employees = client.get("/api/admin/employees", headers=admin).json()
+    employee = next(row for row in employees if row["employee_id"] == account["employee_id"])
+    assert employee["role"] == "employee"
+    path = f"/api/admin/employees/{employee['id']}"
+    assert client.patch(path, headers=admin, json={"is_active": True}).status_code == 200
+    employee_session = _login(client, account["employee_id"], account["password"])
+
+    unknown = client.post("/api/auth/forgot-password", json={**identity, "email": "wrong@example.com"})
+    matched = client.post("/api/auth/forgot-password", json=identity)
+    repeated = client.post("/api/auth/forgot-password", json=identity)
+    assert unknown.status_code == matched.status_code == repeated.status_code == 202
+    assert unknown.json() == matched.json() == repeated.json()
+    notifications = client.get("/api/notifications", headers=admin).json()["items"]
+    assert sum(n["event_type"] == "password_reset_requested" for n in notifications) == 1
+    assert any(n["event_type"] == "account_registration_requested" for n in notifications)
+
+    replacement = {"password": "Replacement123"}
+    assert client.post(f"{path}/reset-password", headers=employee_session, json=replacement).status_code == 403
+    assert client.post(f"{path}/reset-password", headers=admin, json=replacement).status_code == 200
+    assert client.get("/api/auth/me", headers=employee_session).status_code == 401
+    assert client.post("/api/auth/login", json=login).status_code == 401
+    assert client.post("/api/auth/login", json={**login, **replacement}).status_code == 200
+
+
 def test_department_scoped_manager_and_internal_comments(client: TestClient):
     it_mgr = _login(client, "MGR-2002")
     emp = _login(client, "EMP-1001")
@@ -135,6 +177,8 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
         "/api/complaints",
         json={
             "category_id": cat_id,
+            "contact_email": "reporter@example.com",
+            "contact_phone": "+1-555-0101",
             "title": "Broken workstation chair pneumatic cylinder",
             "description": "Chair drops abruptly whenever seated.",
             "priority": "medium",
@@ -216,6 +260,8 @@ def test_pagination_and_query_latency(client: TestClient):
             "/api/complaints",
             json={
                 "category_id": cat_id,
+                "contact_email": "reporter@example.com",
+                "contact_phone": "+1-555-0101",
                 "title": f"Load test issue #{i}",
                 "description": "Automated batch latency verification complaint entry.",
                 "priority": "low",

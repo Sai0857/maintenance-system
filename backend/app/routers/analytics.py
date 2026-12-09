@@ -7,8 +7,10 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill
-from sqlalchemy.orm import Session, joinedload
+from openpyxl.utils import get_column_letter
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.models import (
@@ -46,6 +48,7 @@ def _load_scoped_complaints(
     department_id: Optional[int] = None,
     category_id: Optional[int] = None,
     days: Optional[int] = None,
+    include_status_history: bool = False,
 ) -> list[Complaint]:
     q = db.query(Complaint).options(
         joinedload(Complaint.reporter),
@@ -56,6 +59,8 @@ def _load_scoped_complaints(
         joinedload(Complaint.assigned_technician).joinedload(Employee.technician_profile),
         joinedload(Complaint.feedback),
     )
+    if include_status_history:
+        q = q.options(selectinload(Complaint.status_history), joinedload(Complaint.contact_override))
 
     if current_user.role == UserRole.MANAGER.value:
         managed_dept_id = (
@@ -313,7 +318,10 @@ def export_complaints_report(
     ),
     db: Session = Depends(get_db),
 ):
-    complaints = _load_scoped_complaints(db, current_user, department_id, category_id, days)
+    complaints = _load_scoped_complaints(
+        db, current_user, department_id, category_id, days,
+        include_status_history=format == "xlsx",
+    )
     now = utcnow()
     headers = [
         "Complaint ID",
@@ -337,6 +345,11 @@ def export_complaints_report(
         "Closed At (UTC)",
         "Rating",
     ]
+    if format == "xlsx":
+        headers.extend([
+            "Reporter Email", "Reporter Phone", "Technician Email", "Technician Phone",
+            "Approved At (UTC)", "Resolution Remarks",
+        ])
     rows_data = []
     for c in complaints:
         loc = f"{c.location_building} / {c.location_floor} / {c.location_room}"
@@ -364,23 +377,45 @@ def export_complaints_report(
             c.closed_at.strftime("%Y-%m-%d %H:%M") if c.closed_at else "",
             c.feedback.rating if c.feedback else "",
         ])
+        if format == "xlsx":
+            approved_at = c.approved_at
+            rows_data[-1].extend([
+                c.contact_email or "",
+                c.contact_phone or "",
+                c.assigned_technician.email if c.assigned_technician else "",
+                c.assigned_technician.phone if c.assigned_technician else "",
+                approved_at.strftime("%Y-%m-%d %H:%M") if approved_at else "",
+                c.resolution_notes or "",
+            ])
 
     stamp = now.strftime("%Y%m%d_%H%M")
     if format == "xlsx":
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "ECMMS Complaints Report"
-        ws.append(headers)
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet("ECMMS Complaints Report")
+        widths = [len(header) for header in headers]
+        for row in rows_data:
+            for index, value in enumerate(row):
+                widths[index] = max(widths[index], len(str(value or "")))
+        for index, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(index)].width = min(width + 4, 42)
+
         header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
         header_font = Font(color="FFFFFF", bold=True)
-        for cell in ws[1]:
+        header_cells = []
+        for header in headers:
+            cell = WriteOnlyCell(ws, value=header)
             cell.fill = header_fill
             cell.font = header_font
+            header_cells.append(cell)
+        ws.append(header_cells)
         for row in rows_data:
-            ws.append(row)
-        for col in ws.columns:
-            max_len = max(len(str(c.value or "")) for c in col)
-            ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)
+            cells = []
+            for value in row:
+                cell = WriteOnlyCell(ws, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                cells.append(cell)
+            ws.append(cells)
         buf = BytesIO()
         wb.save(buf)
         return Response(

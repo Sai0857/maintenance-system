@@ -115,7 +115,7 @@ export function AssetsQrView({
           {error && (
             <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 @min-[36rem]:grid-cols-3 gap-3 text-xs">
             <input
               required
               value={code}
@@ -173,7 +173,7 @@ export function AssetsQrView({
         </form>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 @min-[44rem]:grid-cols-2 @min-[68rem]:grid-cols-3 gap-4">
         {assets.map((asset) => (
           <div
             key={asset.id}
@@ -232,10 +232,10 @@ export function AssetsQrView({
       {/* Printable QR Sticker Modal */}
       {printAsset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl space-y-4">
+          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl space-y-4">
             <div className="flex items-center justify-between no-print">
               <span className="text-xs font-bold uppercase text-slate-400">Asset QR Sticker</span>
-              <button type="button" onClick={() => setPrintAsset(null)}>
+              <button type="button" aria-label="Close QR sticker" className="grid size-11 place-items-center rounded-lg hover:bg-slate-100" onClick={() => setPrintAsset(null)}>
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>

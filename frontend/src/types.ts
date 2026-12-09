@@ -199,6 +199,9 @@ export interface ComplaintSummary {
 }
 
 export interface ComplaintDetail extends ComplaintSummary {
+  contact_email?: string | null;
+  contact_phone?: string | null;
+  approved_at?: string | null;
   gps_lat?: number | null;
   gps_lng?: number | null;
   rejection_reason?: string | null;

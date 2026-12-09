@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Optional
 
 import bcrypt
@@ -13,6 +14,10 @@ from app.models import Employee
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def password_fingerprint(password_hash: str) -> str:
+    return sha256(password_hash.encode()).hexdigest()
 
 
 def hash_password(password: str) -> str:
@@ -64,7 +69,7 @@ def get_current_user(
         )
 
     user = db.query(Employee).filter(Employee.employee_id == emp_id).first()
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or payload.get("pwd") != password_fingerprint(user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found or inactive.",

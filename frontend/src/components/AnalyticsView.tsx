@@ -145,7 +145,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
         kpis && (
           <>
             {/* Section 16 KPI Grid */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-2 @min-[56rem]:grid-cols-4 gap-3.5">
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                   Total Complaints
@@ -215,9 +215,9 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
             </div>
 
             {/* Charts Row */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="grid grid-cols-1 @min-[56rem]:grid-cols-12 gap-5">
               {/* 14-day Trend Bar Chart */}
-              <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="@min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <div className="flex items-center justify-between mb-4">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -270,7 +270,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
               </div>
 
               {/* Category Breakdown */}
-              <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="@min-[56rem]:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <h3 className="text-sm font-bold text-slate-900 mb-1">Volume &amp; Resolution by Category</h3>
                 <p className="text-xs text-slate-500 mb-4">
                   Average resolution time &amp; open backlog per domain
@@ -300,8 +300,8 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
             </div>
 
             {/* Department & Priority Breakdown */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="grid grid-cols-1 @min-[56rem]:grid-cols-12 gap-5">
+              <div className="@min-[56rem]:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <h3 className="text-sm font-bold text-slate-900 mb-3">
                   Resolution Performance by Priority
                 </h3>
@@ -356,7 +356,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
               </div>
 
               {/* Technician Leaderboard */}
-              <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="@min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <h3 className="text-sm font-bold text-slate-900 mb-1">
                   Technical Support Workload &amp; SLA Leaderboard
                 </h3>
@@ -418,7 +418,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                   </p>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 @min-[56rem]:grid-cols-4 gap-3">
                 {data.repeat_hotspots.map((hs) => (
                   <div
                     key={hs.key}

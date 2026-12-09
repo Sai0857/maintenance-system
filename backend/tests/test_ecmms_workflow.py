@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from PIL import Image
 import pytest
 from sqlalchemy import create_engine
@@ -120,21 +121,27 @@ def test_full_end_to_end_complaint_workflow(client):
     assert triage.json()["suggested_priority"] == "critical"
 
     # 2. Submit complaint
-    create_res = tc.post(
-        "/api/complaints",
-        json={
-            "category_id": asset["category_id"],
-            "title": "Water dripping from HVAC duct above desk",
-            "description": "Condensate tray overflowing onto ceiling tile since morning.",
-            "priority": "high",
-            "location_building": asset["building"],
-            "location_floor": asset["floor"],
-            "location_room": asset["room"],
-            "location_workstation": "WS-310",
-            "asset_id": asset["id"],
-        },
-        headers=emp,
-    )
+    submission = {
+        "category_id": asset["category_id"],
+        "contact_email": "reporter@example.com",
+        "contact_phone": "+91 98765 43210",
+        "title": "Water dripping from HVAC duct above desk",
+        "description": "Condensate tray overflowing onto ceiling tile since morning.",
+        "priority": "high",
+        "location_building": asset["building"],
+        "location_floor": asset["floor"],
+        "location_room": asset["room"],
+        "location_workstation": "WS-310",
+        "asset_id": asset["id"],
+    }
+    for field in ("contact_email", "contact_phone"):
+        missing_contact = submission.copy()
+        del missing_contact[field]
+        for payload in (missing_contact, {**submission, field: " "}):
+            invalid = tc.post("/api/complaints", json=payload, headers=emp)
+            assert invalid.status_code == 422
+            assert any(error["loc"] == ["body", field] for error in invalid.json()["detail"])
+    create_res = tc.post("/api/complaints", json=submission, headers=emp)
     assert create_res.status_code == 201, create_res.text
     comp = create_res.json()
     cid = comp["id"]
@@ -287,6 +294,26 @@ def test_full_end_to_end_complaint_workflow(client):
     assert data["status"] == "closed"
     assert data["feedback"]["rating"] == 5
     assert len(data["status_history"]) >= 10
+
+    technician_detail = tc.get(f"/api/complaints/{cid}", headers=tech)
+    assert technician_detail.status_code == 200
+    for field in ("contact_email", "contact_phone"):
+        assert technician_detail.json()[field] == submission[field]
+
+    exported = tc.get("/api/analytics/export?format=xlsx", headers=mgr)
+    assert exported.status_code == 200
+    workbook = load_workbook(BytesIO(exported.content), read_only=True)
+    try:
+        rows = workbook.active.values
+        headers = next(rows)
+        row = next(row for row in rows if row[0] == comp["complaint_code"])
+        report = dict(zip(headers, row))
+        assert report["Reporter Email"] == submission["contact_email"]
+        assert report["Reporter Phone"] == submission["contact_phone"]
+        assert report["Approved At (UTC)"]
+        assert report["Resolved At (UTC)"]
+    finally:
+        workbook.close()
 
 
 def test_escalation_analytics_export_and_admin(client):

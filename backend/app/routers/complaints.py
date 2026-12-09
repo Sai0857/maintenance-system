@@ -14,6 +14,7 @@ from app.models import (
     Assignment,
     Category,
     Complaint,
+    ComplaintContact,
     ComplaintComment,
     ComplaintPhoto,
     ComplaintStatus,
@@ -66,6 +67,7 @@ IMAGE_FORMAT_META = {
 
 def _load_complaint_query(db: Session):
     return db.query(Complaint).options(
+        joinedload(Complaint.contact_override),
         joinedload(Complaint.reporter).joinedload(Employee.department),
         joinedload(Complaint.reporter_department),
         joinedload(Complaint.target_department),
@@ -275,6 +277,9 @@ def create_complaint(
         sla_resolve_due_at=resolve_due,
         created_at=now,
         updated_at=now,
+    )
+    complaint.contact_override = ComplaintContact(
+        email=payload.contact_email, phone=payload.contact_phone,
     )
     db.add(complaint)
     db.flush()

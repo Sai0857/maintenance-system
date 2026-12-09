@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models import ComplaintStatus, PhotoType, Priority, UserRole
 
@@ -20,6 +20,37 @@ class LoginRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=4, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class AccountIdentity(BaseModel):
+    employee_id: str = Field(min_length=2, max_length=40)
+    email: str = Field(max_length=180, pattern=r"^[^\s@]+@[^\s@]+$")
+
+    @field_validator("employee_id", "email", mode="before")
+    @classmethod
+    def strip_identity(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class NewPasswordRequest(BaseModel):
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 bytes.")
+        return password
+
+
+class RegistrationRequest(AccountIdentity, NewPasswordRequest):
+    full_name: str = Field(min_length=2, max_length=140)
+    department_id: int
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def strip_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class DepartmentOut(ORMModel):
@@ -187,6 +218,8 @@ class AssetCreate(BaseModel):
 # --- Complaints & Workflow Schemas ---
 
 class ComplaintCreate(BaseModel):
+    contact_email: str = Field(max_length=180, pattern=r"^[^\s@]+@[^\s@]+$")
+    contact_phone: str = Field(max_length=40, pattern=r"^[0-9+().#\- xX]*[0-9][0-9+().#\- xX]*$")
     category_id: int
     title: str = Field(..., min_length=4, max_length=200)
     description: str = Field(..., min_length=8, max_length=4000)
@@ -306,6 +339,9 @@ class ComplaintSummary(ORMModel):
 
 
 class ComplaintDetail(ComplaintSummary):
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
+    approved_at: Optional[datetime] = None
     gps_lat: Optional[float] = None
     gps_lng: Optional[float] = None
     rejection_reason: Optional[str] = None
