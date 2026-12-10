@@ -78,7 +78,7 @@ def mark_all_notifications_read(
 @router.post("/escalate", response_model=EscalationRunResponse)
 def trigger_escalation_check(
     _user: Employee = Depends(
-        require_roles(UserRole.MANAGER.value, UserRole.DEPT_HEAD.value, UserRole.ADMIN.value)
+        require_roles(UserRole.DEPT_HEAD.value, UserRole.ADMIN.value)
     ),
     db: Session = Depends(get_db),
 ):

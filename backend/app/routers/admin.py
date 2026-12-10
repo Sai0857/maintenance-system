@@ -1,26 +1,32 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.models import (
+    AccountRegistration,
     Asset,
+    AssetRegistrationRequest,
     Category,
     Complaint,
     ComplaintStatus,
     Department,
     Employee,
     Manager,
+    Notification,
     SlaRule,
     StatusHistory,
     Technician,
     UserRole,
+    utcnow,
 )
 from app.schemas import (
     AssetCreate,
     AssetOut,
+    AssetRegistrationRequestOut,
     CategoryCreate,
     CategoryOut,
     CategoryUpdate,
@@ -34,6 +40,7 @@ from app.schemas import (
     SlaRuleUpdate,
 )
 from app.security import get_current_user, hash_password, require_roles
+from app.services import notify_users
 
 meta_router = APIRouter(prefix="/api/meta", tags=["Reference Data"])
 admin_router = APIRouter(prefix="/api/admin", tags=["Super Admin"])
@@ -169,10 +176,37 @@ def admin_list_employees(
             joinedload(Employee.manager_profile),
             joinedload(Employee.technician_profile),
         )
-        .order_by(Employee.id.asc())
+        .order_by(Employee.is_active.asc(), Employee.id.desc())
         .all()
     )
     return [EmployeeSummary.model_validate(u) for u in rows]
+
+
+def _legacy_registration():
+    return (
+        Notification.event_type == "account_registration_requested",
+        Notification.message == "Verify the identity of employee " + Employee.employee_id + " before enabling their account.",
+    )
+
+
+@admin_router.get("/employee-requests", response_model=list[EmployeeSummary])
+def admin_list_employee_requests(
+    _admin: Employee = Depends(require_roles(UserRole.ADMIN.value)),
+    db: Session = Depends(get_db),
+):
+    legacy = db.query(Notification.id).filter(*_legacy_registration()).exists()
+    return (
+        db.query(Employee)
+        .join(AccountRegistration, AccountRegistration.employee_pk == Employee.id, isouter=True)
+        .options(joinedload(Employee.department))
+        .filter(
+            Employee.is_active.is_(False),
+            AccountRegistration.reviewed_at.is_(None),
+            or_(AccountRegistration.employee_pk.is_not(None), legacy),
+        )
+        .order_by(Employee.created_at.desc(), Employee.id.desc())
+        .all()
+    )
 
 
 @admin_router.post("/employees", response_model=EmployeeSummary, status_code=status.HTTP_201_CREATED)
@@ -282,6 +316,12 @@ def admin_update_employee(
             )
     if payload.is_active is not None:
         emp.is_active = payload.is_active
+        if payload.is_active:
+            registration = db.get(AccountRegistration, emp.id)
+            if registration:
+                registration.reviewed_at = utcnow()
+            elif db.query(Notification.id).join(Employee, Employee.id == emp.id).filter(*_legacy_registration()).first():
+                db.add(AccountRegistration(employee_pk=emp.id, reviewed_at=utcnow()))
     if emp.technician_profile is not None:
         if payload.team_name is not None:
             emp.technician_profile.team_name = payload.team_name.strip()
@@ -409,15 +449,68 @@ def admin_update_sla_rule(
     return SlaRuleOut.model_validate(loaded)
 
 
+def _validate_asset_registration(db: Session, payload: AssetCreate) -> str:
+    code = payload.asset_code.upper()
+    if db.query(Asset).filter(func.upper(Asset.asset_code) == code).first():
+        raise HTTPException(status_code=409, detail=f"Asset code '{code}' already exists.")
+    if not db.query(Category.id).filter(Category.id == payload.category_id, Category.is_active.is_(True)).first():
+        raise HTTPException(status_code=422, detail="Choose an active equipment category.")
+    return code
+
+
+@meta_router.post("/asset-requests", response_model=AssetRegistrationRequestOut, status_code=status.HTTP_201_CREATED)
+def request_asset_registration(
+    payload: AssetCreate,
+    current_user: Employee = Depends(require_roles(
+        UserRole.EMPLOYEE.value, UserRole.TECHNICIAN.value, UserRole.DEPT_HEAD.value, UserRole.ADMIN.value
+    )),
+    db: Session = Depends(get_db),
+):
+    code = _validate_asset_registration(db, payload)
+    registration = AssetRegistrationRequest(
+        asset_code=code,
+        details=payload.model_dump() | {"asset_code": code},
+        requester_id=current_user.id,
+    )
+    db.add(registration)
+    administrators = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True)
+    notify_users(
+        db, (employee_id for (employee_id,) in administrators), None,
+        event_type="asset_registration_requested",
+        title=f"QR registration requested: {code}",
+        message=f"{current_user.full_name} requested a QR asset for {payload.name}. Review it in QR Assets.",
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Registration for '{code}' is already pending.")
+    return AssetRegistrationRequestOut.model_validate(registration)
+
+
+@admin_router.get("/asset-requests", response_model=list[AssetRegistrationRequestOut])
+def admin_list_asset_requests(
+    _admin: Employee = Depends(require_roles(UserRole.ADMIN.value)),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(AssetRegistrationRequest)
+        .options(joinedload(AssetRegistrationRequest.requester).joinedload(Employee.department))
+        .filter(~db.query(Asset.id).filter(
+            func.upper(Asset.asset_code) == AssetRegistrationRequest.asset_code
+        ).exists())
+        .order_by(AssetRegistrationRequest.created_at.desc(), AssetRegistrationRequest.id.desc())
+        .all()
+    )
+
+
 @admin_router.post("/assets", response_model=AssetOut, status_code=status.HTTP_201_CREATED)
 def admin_create_asset(
     payload: AssetCreate,
-    _admin: Employee = Depends(require_roles(UserRole.ADMIN.value, UserRole.MANAGER.value)),
+    _user: Employee = Depends(require_roles(UserRole.ADMIN.value, UserRole.TECHNICIAN.value)),
     db: Session = Depends(get_db),
 ):
-    code = payload.asset_code.strip().upper()
-    if db.query(Asset).filter(Asset.asset_code == code).first():
-        raise HTTPException(status_code=409, detail=f"Asset code '{code}' already exists.")
+    code = _validate_asset_registration(db, payload)
     asset = Asset(
         asset_code=code,
         qr_payload=f"ECMM-ASSET:{code}",
@@ -430,7 +523,11 @@ def admin_create_asset(
         serial_number=payload.serial_number.strip() if payload.serial_number else None,
     )
     db.add(asset)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Asset code '{code}' could not be registered. Refresh and try again.")
     loaded = (
         db.query(Asset)
         .options(joinedload(Asset.category).joinedload(Category.default_department))

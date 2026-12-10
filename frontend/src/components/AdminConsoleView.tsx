@@ -22,11 +22,17 @@ import { formatDateTime, ROLE_META, STATUS_META } from "../utils";
 interface AdminConsoleViewProps {
   departments: Department[];
   categories: Category[];
+  memberRequests: Employee[];
+  memberRequestsError: string;
+  onRefreshMemberRequests: () => Promise<void>;
   onMetadataChanged: () => void;
 }
 
 export function AdminConsoleView({
   departments,
+  memberRequests,
+  memberRequestsError,
+  onRefreshMemberRequests,
   onMetadataChanged,
 }: AdminConsoleViewProps) {
   const [tab, setTab] = useState<"users" | "departments" | "categories" | "sla" | "audit">("users");
@@ -36,6 +42,8 @@ export function AdminConsoleView({
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [enablingMember, setEnablingMember] = useState<number | null>(null);
+  const pendingMemberIds = new Set(memberRequests.map((member) => member.id));
   const [resetEmployee, setResetEmployee] = useState<Employee | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
@@ -214,6 +222,12 @@ export function AdminConsoleView({
               >
                 <Icon className="h-3.5 w-3.5" />
                 {t.label}
+                {t.id === "users" && memberRequests.length > 0 && (
+                  <span aria-label={`${memberRequests.length} new member requests`}
+                    className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                    {memberRequests.length}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -233,6 +247,42 @@ export function AdminConsoleView({
 
       {tab === "users" && (
         <div className="space-y-5">
+          <section aria-labelledby="member-requests" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 id="member-requests" className="text-sm font-bold text-slate-900">New Member Requests</h3>
+            {memberRequestsError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-rose-700">
+                <span>Could not load member requests. {memberRequestsError}</span>
+                <button type="button" className="font-semibold underline" onClick={onRefreshMemberRequests}>Retry member requests</button>
+              </div>
+            )}
+            {!memberRequestsError && memberRequests.length === 0 && <p className="text-xs text-slate-600">No new member requests.</p>}
+            {memberRequests.map((member) => (
+              <div key={member.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 p-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">{member.full_name} · {member.employee_id}</p>
+                  <p className="break-all text-xs text-slate-600">{member.email} · {member.department?.name}</p>
+                </div>
+                <button type="button" disabled={enablingMember !== null}
+                  onClick={async () => {
+                    setEnablingMember(member.id);
+                    setError(null);
+                    try {
+                      await api.adminToggleEmployeeActive(member.id, true);
+                      onMetadataChanged();
+                      await Promise.all([loadAdminData(), onRefreshMemberRequests()]);
+                      flashSuccess(`Enabled ${member.full_name}.`);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not enable this account.");
+                    } finally {
+                      setEnablingMember(null);
+                    }
+                  }}
+                  className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                  {enablingMember === member.id ? "Enabling…" : "Enable Account"}
+                </button>
+              </div>
+            ))}
+          </section>
           <form
             onSubmit={handleCreateEmployee}
             className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
@@ -350,7 +400,7 @@ export function AdminConsoleView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {employees.map((e) => (
+                  {employees.filter((e) => !pendingMemberIds.has(e.id)).map((e) => (
                     <tr key={e.id}>
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">
                         {e.employee_id}

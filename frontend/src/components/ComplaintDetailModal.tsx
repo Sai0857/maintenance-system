@@ -25,16 +25,15 @@ import {
 import { api } from "../api";
 import type {
   ComplaintDetail,
-  Department,
   Employee,
   PhotoType,
-  Priority,
 } from "../types";
 import {
   compressImageFile,
   formatDateTime,
   formatRelativeTime,
   formatSlaRemaining,
+  isDepartmentJob,
   STATUS_META,
 } from "../utils";
 import { CameraCaptureModal } from "./CameraCaptureModal";
@@ -44,7 +43,6 @@ interface ComplaintDetailModalProps {
   complaintId: number | null;
   inMobilePreview: boolean;
   currentUser: Employee;
-  departments: Department[];
   technicians: Employee[];
   onClose: () => void;
   onUpdated: () => void;
@@ -54,7 +52,6 @@ export function ComplaintDetailModal({
   complaintId,
   inMobilePreview,
   currentUser,
-  departments,
   technicians,
   onClose,
   onUpdated,
@@ -66,8 +63,6 @@ export function ComplaintDetailModal({
   const [activeTab, setActiveTab] = useState<"workflow" | "photos" | "history">("workflow");
 
   // Manager controls
-  const [mgrPriority, setMgrPriority] = useState<Priority>("medium");
-  const [mgrDeptId, setMgrDeptId] = useState<number>(0);
   const [mgrNote, setMgrNote] = useState("");
   const [rejectMode, setRejectMode] = useState(false);
   const [infoMode, setInfoMode] = useState(false);
@@ -86,9 +81,13 @@ export function ComplaintDetailModal({
   const [techNote, setTechNote] = useState("");
   const [partsRequired, setPartsRequired] = useState("");
   const [resolutionNotes, setResolutionNotes] = useState("");
+  const [unableToResolve, setUnableToResolve] = useState(false);
+  const [unableRemarks, setUnableRemarks] = useState("");
 
   // Photo upload & comments
-  const [uploadPhotoType, setUploadPhotoType] = useState<PhotoType>("progress");
+  const [uploadPhotoType, setUploadPhotoType] = useState<PhotoType>(
+    currentUser.role === "employee" ? "before" : "progress"
+  );
   const [cameraOpen, setCameraOpen] = useState(false);
   const [commentBody, setCommentBody] = useState("");
   const [isInternalNote, setIsInternalNote] = useState(false);
@@ -99,8 +98,6 @@ export function ComplaintDetailModal({
     try {
       const data = await api.getComplaint(id);
       setComplaint(data);
-      setMgrPriority(data.priority);
-      setMgrDeptId(data.target_department?.id || 0);
       setPartsRequired(data.parts_required || "");
       setResolutionNotes(data.resolution_notes || "");
       if (data.assigned_technician?.id) {
@@ -120,6 +117,8 @@ export function ComplaintDetailModal({
       setRejectMode(false);
       setInfoMode(false);
       setConfirmMode("none");
+      setUnableToResolve(false);
+      setUnableRemarks("");
       loadDetail(complaintId);
     } else {
       setComplaint(null);
@@ -164,21 +163,23 @@ export function ComplaintDetailModal({
     });
   };
 
-  const isManagerOrAdmin = currentUser.role === "manager" || currentUser.role === "admin";
-  const isReporter = complaint?.reporter?.id === currentUser.id || currentUser.role === "admin";
+  const isAdmin = currentUser.role === "admin";
+  const readOnly = currentUser.role === "manager";
+  const isReporter = !readOnly && (complaint?.reporter?.id === currentUser.id || isAdmin);
+  const wasReturned = complaint?.status === "not_resolved";
   const isAssignedTech =
     (currentUser.role === "technician" && complaint?.assigned_technician?.id === currentUser.id) ||
-    isManagerOrAdmin;
+    isAdmin;
 
   const canVerify =
     complaint &&
-    isManagerOrAdmin &&
+    isAdmin &&
     ["submitted", "under_verification", "more_info_required", "reopened"].includes(complaint.status);
 
   const canAssign =
     complaint &&
-    isManagerOrAdmin &&
-    ["approved", "assigned", "accepted", "on_hold", "waiting_for_parts", "reopened"].includes(
+    isAdmin &&
+    ["submitted", "under_verification", "approved", "assigned", "accepted", "on_hold", "waiting_for_parts", "reopened"].includes(
       complaint.status
     );
 
@@ -192,7 +193,7 @@ export function ComplaintDetailModal({
   const canEmployeeConfirm =
     complaint &&
     isReporter &&
-    ["resolved", "employee_confirmation"].includes(complaint.status);
+    ["resolved", "employee_confirmation", "not_resolved"].includes(complaint.status);
 
   const beforePhotos = complaint?.photos.filter((p) => p.photo_type === "before") || [];
   const afterPhotos = complaint?.photos.filter((p) => p.photo_type === "after") || [];
@@ -358,7 +359,7 @@ export function ComplaintDetailModal({
                                 ? `${complaint.assigned_technician.full_name} (${complaint.assigned_team})`
                                 : "Unassigned"}
                             </div>
-                            {complaint.approved_at && complaint.assigned_technician && (
+                            {complaint.assigned_technician && (
                               <div className="mt-1 grid gap-0.5 break-all text-blue-700">
                                 <a href={`mailto:${complaint.assigned_technician.email}`}>{complaint.assigned_technician.email}</a>
                                 {complaint.assigned_technician.phone && (
@@ -367,7 +368,7 @@ export function ComplaintDetailModal({
                               </div>
                             )}
                             <div className="mt-1 text-slate-500">
-                              {complaint.approved_at && <div>Approved {formatDateTime(complaint.approved_at)}</div>}
+                              {complaint.accepted_at && <div>Accepted {formatDateTime(complaint.accepted_at)}</div>}
                               {complaint.resolved_at && <div>Work completed {formatDateTime(complaint.resolved_at)}</div>}
                             </div>
                           </div>
@@ -416,9 +417,9 @@ export function ComplaintDetailModal({
                       {complaint.resolution_notes && (
                         <div className="rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900">
                           <strong className="block font-semibold text-teal-800">
-                            Technician Resolution Remarks:
+                            {wasReturned ? "Why this could not be resolved" : "Technician Resolution Remarks"}
                           </strong>
-                          {complaint.resolution_notes}
+                          <p className="mt-1 whitespace-pre-wrap">{complaint.resolution_notes}</p>
                         </div>
                       )}
 
@@ -479,7 +480,7 @@ export function ComplaintDetailModal({
                             className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
                           >
                             <Send className="h-3.5 w-3.5" />
-                            Submit Info &amp; Resume Verification
+                            Send Details
                           </button>
                         </div>
                       </div>
@@ -491,15 +492,16 @@ export function ComplaintDetailModal({
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 text-sm font-bold text-emerald-950">
                             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                            Work Marked Resolved — Confirm Completion
+                            {wasReturned ? "Complaint Returned to You" : "Work Marked Resolved"}
                           </div>
                         </div>
                         <p className="text-xs text-emerald-900">
-                          Please verify the repair on site (or inspect the After photo) and confirm
-                          closure, or reopen with remarks if the issue persists.
+                          {wasReturned
+                            ? "Review the technician’s remarks. Reopen with additional details if you want the department to try again."
+                            : "Confirm the repair or reopen with remarks if the issue persists."}
                         </p>
                         <div className="flex flex-wrap gap-2">
-                          <button
+                          {!wasReturned && <button
                             type="button"
                             onClick={() =>
                               setConfirmMode(confirmMode === "confirm" ? "none" : "confirm")
@@ -508,7 +510,7 @@ export function ComplaintDetailModal({
                           >
                             <CheckCircle2 className="h-4 w-4" />
                             Confirm Resolved &amp; Rate Service
-                          </button>
+                          </button>}
                           <button
                             type="button"
                             onClick={() =>
@@ -521,7 +523,7 @@ export function ComplaintDetailModal({
                           </button>
                         </div>
 
-                        {confirmMode === "confirm" && (
+                        {!wasReturned && confirmMode === "confirm" && (
                           <div className="mt-2 rounded-xl border border-emerald-200 bg-white p-3.5 space-y-3">
                             <div>
                               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -638,44 +640,24 @@ export function ComplaintDetailModal({
                       </div>
                     )}
 
-                    {/* MANAGER ACTION: Verify, Reject, Request Info */}
+                    {isDepartmentJob(complaint, currentUser) && (
+                      <section className="space-y-2 rounded-2xl border border-sky-200 bg-sky-50 p-4">
+                        <h3 className="text-sm font-bold text-sky-950">Available in your department</h3>
+                        <p className="text-xs text-sky-900">Accept this job to take ownership and start recording repair progress.</p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(() => api.claimComplaint(complaint.id))}
+                          className="rounded-xl bg-sky-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          Accept Job
+                        </button>
+                      </section>
+                    )}
                     {canVerify && (
                       <div className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs space-y-3">
                         <div className="text-xs font-bold uppercase tracking-wider text-indigo-700">
-                          Manager Verification Panel
-                        </div>
-                        <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 text-xs">
-                          <div>
-                            <label className="block font-semibold text-slate-600 mb-1">
-                              Confirm Priority
-                            </label>
-                            <select
-                              value={mgrPriority}
-                              onChange={(e) => setMgrPriority(e.target.value as Priority)}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
-                            >
-                              <option value="low">Low</option>
-                              <option value="medium">Medium</option>
-                              <option value="high">High</option>
-                              <option value="critical">Critical</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block font-semibold text-slate-600 mb-1">
-                              Target Support Department
-                            </label>
-                            <select
-                              value={mgrDeptId}
-                              onChange={(e) => setMgrDeptId(Number(e.target.value))}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
-                            >
-                              {departments.map((d) => (
-                                <option key={d.id} value={d.id}>
-                                  {d.name} ({d.code})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                          Manager Review
                         </div>
 
                         <textarea
@@ -687,31 +669,12 @@ export function ComplaintDetailModal({
                               ? "Mandatory rejection reason..."
                               : infoMode
                               ? "What extra details do you need from the employee?"
-                              : "Verification comments (optional for approval)..."
+                              : "Review notes..."
                           }
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
                         />
 
                         <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              runAction(() =>
-                                api.verifyComplaint(complaint.id, {
-                                  action: "approve",
-                                  priority: mgrPriority,
-                                  target_department_id: mgrDeptId || undefined,
-                                  comments: mgrNote.trim() || undefined,
-                                })
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Verify &amp; Approve
-                          </button>
-
                           {!infoMode ? (
                             <button
                               type="button"
@@ -961,6 +924,31 @@ export function ComplaintDetailModal({
                           )}
                         </div>
 
+                        {currentUser.role === "technician" && (
+                          <div className="space-y-2 border-t border-slate-100 pt-3">
+                            <button type="button" onClick={() => setUnableToResolve(!unableToResolve)}
+                              className="rounded-xl border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">
+                              Cannot Be Resolved
+                            </button>
+                            {unableToResolve && (
+                              <>
+                                <label htmlFor="unable-remarks" className="block text-xs font-semibold text-slate-700">
+                                  Remarks for the person who raised this complaint
+                                </label>
+                                <textarea id="unable-remarks" rows={3} maxLength={2000}
+                                  value={unableRemarks} onChange={(e) => setUnableRemarks(e.target.value)}
+                                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+                                <button type="button" disabled={busy || unableRemarks.trim().length < 5}
+                                  onClick={() => runAction(() => api.updateTechnicianStatus(complaint.id, {
+                                    status: "not_resolved", comments: unableRemarks.trim(),
+                                  }))}
+                                  className="rounded-xl bg-rose-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                                  Return Complaint With Remarks
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                         {["accepted", "in_progress", "on_hold", "waiting_for_parts"].includes(
                           complaint.status
                         ) && (
@@ -1048,7 +1036,7 @@ export function ComplaintDetailModal({
                           </div>
                         ))}
                       </div>
-                      <form
+                      {!readOnly && <form
                         onSubmit={(e) => {
                           e.preventDefault();
                           if (commentBody.trim().length < 2) return;
@@ -1090,7 +1078,7 @@ export function ComplaintDetailModal({
                             Internal staff-only note (hidden from reporting employee)
                           </label>
                         )}
-                      </form>
+                      </form>}
                     </div>
                   </div>
                 )}
@@ -1129,7 +1117,7 @@ export function ComplaintDetailModal({
                     )}
 
                     {/* Upload Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-4">
+                    {!readOnly && <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-4">
                       <div className="flex items-center gap-2 text-xs">
                         <span className="font-semibold text-slate-700">Photo Tag:</span>
                         <select
@@ -1170,7 +1158,7 @@ export function ComplaintDetailModal({
                           />
                         </label>
                       </div>
-                    </div>
+                    </div>}
 
                     {complaint.photos.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">

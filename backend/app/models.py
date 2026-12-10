@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -49,6 +50,7 @@ class ComplaintStatus(str, Enum):
     ON_HOLD = "on_hold"
     WAITING_FOR_PARTS = "waiting_for_parts"
     RESOLVED = "resolved"
+    NOT_RESOLVED = "not_resolved"
     EMPLOYEE_CONFIRMATION = "employee_confirmation"
     CLOSED = "closed"
     REOPENED = "reopened"
@@ -106,6 +108,13 @@ class Employee(Base):
     notifications: Mapped[list["Notification"]] = relationship(
         "Notification", back_populates="recipient", cascade="all, delete-orphan"
     )
+
+
+class AccountRegistration(Base):
+    __tablename__ = "account_registrations"
+
+    employee_pk: Mapped[int] = mapped_column(ForeignKey("employees.id"), primary_key=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class Manager(Base):
@@ -193,6 +202,18 @@ class Asset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     category: Mapped["Category"] = relationship("Category")
+
+
+class AssetRegistrationRequest(Base):
+    __tablename__ = "asset_registration_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    asset_code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False)
+    requester_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    requester: Mapped["Employee"] = relationship("Employee")
 
 
 class Complaint(Base):

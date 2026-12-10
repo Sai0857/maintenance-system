@@ -82,19 +82,28 @@ def test_rbac_and_employee_isolation(client):
     forbidden = tc.get(f"/api/complaints/{c1['id']}", headers=emp2)
     assert forbidden.status_code == 403
 
-    # Employee cannot approve or assign
+    # Employees cannot perform manager actions or update another employee's complaint.
     r_verify = tc.post(
         f"/api/complaints/{c1['id']}/verify",
-        json={"action": "approve"},
+        json={"action": "request_info", "comments": "More details please."},
         headers=emp1,
     )
     assert r_verify.status_code == 403
 
-    # Technician cannot see complaints not assigned to them
+    assert tc.post(
+        f"/api/complaints/{c1['id']}/comments",
+        json={"body": "This update should be rejected."},
+        headers=emp2,
+    ).status_code == 403
+
+    # Technicians see their own work and the available jobs in their department.
     r_tech = tc.get("/api/complaints", headers=tech1)
     assert r_tech.status_code == 200
+    item_department_id = tc.get("/api/auth/me", headers=tech1).json()["department_id"]
     assert all(
-        item["assigned_technician"] and item["assigned_technician"]["employee_id"] == "TECH-3001"
+        (item["assigned_technician"] and item["assigned_technician"]["employee_id"] == "TECH-3001")
+        or (not item["assigned_technician"] and item["status"] in {"submitted", "approved", "under_verification", "reopened"}
+            and item["target_department"]["id"] == item_department_id)
         for item in r_tech.json()
     )
 
@@ -103,7 +112,10 @@ def test_full_end_to_end_complaint_workflow(client):
     tc, _ = client
     emp = _login(tc, "EMP-1001")
     mgr = _login(tc, "MGR-2001")
+    admin = _login(tc, "ADM-0001")
     tech = _login(tc, "TECH-3001")
+    teammate = _login(tc, "TECH-3003")
+    other_department = _login(tc, "TECH-3002")
 
     # 1. QR Asset lookup + triage suggestion
     qr_res = tc.get("/api/meta/assets/lookup?code=ECMM-ASSET:AST-HVAC-01", headers=emp)
@@ -147,6 +159,12 @@ def test_full_end_to_end_complaint_workflow(client):
     cid = comp["id"]
     assert comp["status"] == "submitted"
     assert comp["complaint_code"].startswith("ECM-")
+    for recipient in (tech, teammate):
+        assert cid in {item["id"] for item in tc.get("/api/complaints", headers=recipient).json()}
+        notifications = tc.get("/api/notifications", headers=recipient).json()["items"]
+        assert any(item["complaint_id"] == cid and item["event_type"] == "new_complaint" for item in notifications)
+    assert tc.get(f"/api/complaints/{cid}", headers=other_department).status_code == 403
+    assert tc.post(f"/api/complaints/{cid}/claim", headers=other_department).status_code == 403
 
     # 3. Upload valid PNG evidence + reject invalid text payload
     bad_upload = tc.post(
@@ -167,11 +185,14 @@ def test_full_end_to_end_complaint_workflow(client):
     photo_url = good_upload.json()["url"]
     assert tc.get(photo_url).status_code == 200
 
-    # 4. Manager requests more info -> Employee responds -> Manager approves
+    # 4. A manager can inspect progress. Admin can request details as an exception.
+    assert tc.get(f"/api/complaints/{cid}", headers=mgr).status_code == 200
+    verify_payload = {"action": "request_info", "comments": "Is the water dripping over electrical outlets?"}
+    assert tc.post(f"/api/complaints/{cid}/verify", json=verify_payload, headers=mgr).status_code == 403
     req_info = tc.post(
         f"/api/complaints/{cid}/verify",
-        json={"action": "request_info", "comments": "Is the water dripping over electrical outlets?"},
-        headers=mgr,
+        json=verify_payload,
+        headers=admin,
     )
     assert req_info.status_code == 200
     assert req_info.json()["status"] == "more_info_required"
@@ -188,36 +209,45 @@ def test_full_end_to_end_complaint_workflow(client):
     bad_reject = tc.post(
         f"/api/complaints/{cid}/verify",
         json={"action": "reject", "rejection_reason": "no"},
-        headers=mgr,
+        headers=admin,
     )
     assert bad_reject.status_code == 400
 
     approve = tc.post(
         f"/api/complaints/{cid}/verify",
         json={"action": "approve", "priority": "critical", "comments": "Verified ceiling leak."},
-        headers=mgr,
+        headers=admin,
     )
-    assert approve.status_code == 200
-    assert approve.json()["status"] == "approved"
-    assert approve.json()["priority"] == "critical"
+    assert approve.status_code == 422
 
-    # 5. Assign to Rohan Verma (TECH-3001)
-    tech_list = tc.get("/api/meta/technicians", headers=mgr).json()
-    rohan = next(t for t in tech_list if t["employee_id"] == "TECH-3001")
-    assign_res = tc.post(
-        f"/api/complaints/{cid}/assign",
-        json={"technician_pk": rohan["id"], "notes": "Bring drain pump."},
-        headers=mgr,
+    # 5. A single technician claims the job without manager approval.
+    accepted = tc.post(f"/api/complaints/{cid}/claim", headers=tech)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "accepted"
+    assert accepted.json()["assigned_technician"]["employee_id"] == "TECH-3001"
+    assert tc.post(f"/api/complaints/{cid}/claim", headers=teammate).status_code == 409
+    assert tc.get(f"/api/complaints/{cid}", headers=teammate).status_code == 403
+    retry = tc.post(f"/api/complaints/{cid}/claim", headers=tech)
+    assert len(retry.json()["assignments"]) == 1
+
+    outcome = f"/api/complaints/{cid}/technician-status"
+    assert tc.post(outcome, json={"status": "not_resolved", "comments": "Blocked"}, headers=mgr).status_code == 403
+    assert tc.post(outcome, json={"status": "not_resolved", "comments": " "}, headers=tech).status_code == 400
+    remarks = "The replacement unit does not fit the existing mount."
+    returned = tc.post(outcome, json={"status": "not_resolved", "comments": remarks}, headers=tech)
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["status"] == "not_resolved"
+    assert tc.get(f"/api/complaints/{cid}", headers=emp).json()["resolution_notes"] == remarks
+    reporter_alerts = tc.get("/api/notifications", headers=emp).json()["items"]
+    assert any(item["event_type"] == "complaint_not_resolved" and remarks in item["message"] for item in reporter_alerts)
+    assert tc.post(f"/api/complaints/{cid}/confirm", json={"confirmed": True}, headers=emp).status_code == 400
+    dispatch_again = tc.post(
+        f"/api/complaints/{cid}/confirm",
+        json={"confirmed": False, "comments": "A compatible mount is now available."},
+        headers=emp,
     )
-    assert assign_res.status_code == 200
-    assert assign_res.json()["status"] == "assigned"
-
-    # 6. Technician lifecycle: accept -> in_progress -> waiting_for_parts -> resolved + after photo
-    assert tc.post(
-        f"/api/complaints/{cid}/technician-status",
-        json={"status": "accepted", "comments": "Heading up to Floor 3."},
-        headers=tech,
-    ).json()["status"] == "accepted"
+    assert dispatch_again.json()["assigned_technician"] is None
+    assert tc.post(f"/api/complaints/{cid}/claim", headers=tech).json()["status"] == "accepted"
 
     assert tc.post(
         f"/api/complaints/{cid}/technician-status",
@@ -264,7 +294,7 @@ def test_full_end_to_end_complaint_workflow(client):
     )
     assert reopen.status_code == 200
     assert reopen.json()["status"] == "reopened"
-    assert reopen.json()["reopened_count"] == 1
+    assert reopen.json()["reopened_count"] == 2
 
     tc.post(
         f"/api/complaints/{cid}/technician-status",
@@ -310,10 +340,49 @@ def test_full_end_to_end_complaint_workflow(client):
         report = dict(zip(headers, row))
         assert report["Reporter Email"] == submission["contact_email"]
         assert report["Reporter Phone"] == submission["contact_phone"]
-        assert report["Approved At (UTC)"]
+        assert report["Accepted At (UTC)"]
         assert report["Resolved At (UTC)"]
     finally:
         workbook.close()
+
+
+def test_qr_registration_requests_and_permissions(client):
+    tc, _ = client
+    employee = _login(tc, "EMP-1001")
+    manager = _login(tc, "MGR-2001")
+    technician = _login(tc, "TECH-3001")
+    admin = _login(tc, "ADM-0001")
+    category = tc.get("/api/meta/categories", headers=employee).json()[0]
+    details = {
+        "asset_code": "ast-new-1",
+        "name": "New UPS unit",
+        "category_id": category["id"],
+        "building": "HQ",
+        "floor": "1",
+        "room": "Server room",
+    }
+
+    for headers in (employee, manager):
+        assert tc.post("/api/admin/assets", json=details, headers=headers).status_code == 403
+        assert tc.get("/api/admin/asset-requests", headers=headers).status_code == 403
+
+    first = tc.post("/api/meta/asset-requests", json=details, headers=employee)
+    assert first.status_code == 201, first.text
+    duplicate = tc.post("/api/meta/asset-requests", json=details, headers=employee)
+    assert duplicate.status_code == 409
+    second_details = {**details, "asset_code": "ast-new-2"}
+    assert tc.post("/api/meta/asset-requests", json=second_details, headers=employee).status_code == 201
+    pending = tc.get("/api/admin/asset-requests", headers=admin).json()
+    assert [item["details"]["asset_code"] for item in pending] == ["AST-NEW-2", "AST-NEW-1"]
+    assert pending[0]["requester"]["employee_id"] == "EMP-1001"
+
+    for headers, request in zip((admin, technician), pending):
+        registered = tc.post("/api/admin/assets", json=request["details"], headers=headers)
+        assert registered.status_code == 201, registered.text
+        code = registered.json()["qr_payload"]
+        lookup = tc.get("/api/meta/assets/lookup", params={"code": code.lower()}, headers=employee)
+        assert lookup.json()["id"] == registered.json()["id"]
+    assert tc.get("/api/admin/asset-requests", headers=admin).json() == []
 
 
 def test_escalation_analytics_export_and_admin(client):
@@ -331,7 +400,8 @@ def test_escalation_analytics_export_and_admin(client):
     db.commit()
     db.close()
 
-    esc = tc.post("/api/notifications/escalate", headers=mgr)
+    assert tc.post("/api/notifications/escalate", headers=mgr).status_code == 403
+    esc = tc.post("/api/notifications/escalate", headers=admin)
     assert esc.status_code == 200
     assert "ECM-2026-0006" in esc.json()["escalated_complaint_codes"]
 

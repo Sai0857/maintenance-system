@@ -1,6 +1,8 @@
 import type {
   AnalyticsOverview,
   Asset,
+  AssetRegistrationDetails,
+  AssetRegistrationRequest,
   AuditLogEntry,
   Category,
   ComplaintComment,
@@ -99,6 +101,14 @@ export const api = {
   departments: () => request<Department[]>("/api/meta/departments"),
   technicians: () => request<Employee[]>("/api/meta/technicians"),
   assets: () => request<Asset[]>("/api/meta/assets"),
+  assetRegistrationRequests: () => request<AssetRegistrationRequest[]>("/api/admin/asset-requests"),
+  requestAssetRegistration: (payload: AssetRegistrationDetails) =>
+    request<AssetRegistrationRequest>("/api/meta/asset-requests", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  claimComplaint: (id: number) =>
+    request<ComplaintDetail>(`/api/complaints/${id}/claim`, { method: "POST" }),
   lookupAsset: (code: string) =>
     request<Asset>(`/api/meta/assets/lookup?code=${encodeURIComponent(code)}`),
   slaRules: () => request<SlaRule[]>("/api/meta/sla-rules"),
@@ -168,7 +178,7 @@ export const api = {
   verifyComplaint: (
     complaintId: number,
     payload: {
-      action: "start_review" | "approve" | "reject" | "request_info";
+      action: "start_review" | "reject" | "request_info";
       priority?: Priority;
       target_department_id?: number;
       comments?: string;
@@ -290,6 +300,7 @@ export const api = {
 
   // Admin
   adminEmployees: () => request<Employee[]>("/api/admin/employees"),
+  adminEmployeeRequests: () => request<Employee[]>("/api/admin/employee-requests"),
   adminResetPassword: (employeeId: number, password: string) =>
     request<{ message: string }>(`/api/admin/employees/${employeeId}/reset-password`, {
       method: "POST",
@@ -358,16 +369,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  adminCreateAsset: (payload: {
-    asset_code: string;
-    name: string;
-    category_id: number;
-    building: string;
-    floor: string;
-    room: string;
-    workstation?: string;
-    serial_number?: string;
-  }) =>
+  adminCreateAsset: (payload: AssetRegistrationDetails) =>
     request<Asset>("/api/admin/assets", {
       method: "POST",
       body: JSON.stringify(payload),
