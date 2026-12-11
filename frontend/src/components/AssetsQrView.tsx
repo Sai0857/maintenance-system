@@ -401,8 +401,8 @@ export function AssetsQrView({
       {/* Printable QR Sticker Modal */}
       <QrScannerModal open={qrOpen} assets={[]} onClose={closeScanner} onDetected={fillCodeFromQr} />
       {printAsset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl space-y-4">
+        <div className="workspace-scroll-dialog fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
+          <div className="max-h-full w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-2xl space-y-4 sm:p-6">
             <div className="flex items-center justify-between no-print">
               <span className="text-xs font-bold uppercase text-slate-400">Asset QR Sticker</span>
               <button type="button" aria-label="Close QR sticker" className="grid size-11 place-items-center rounded-lg hover:bg-slate-100" onClick={() => setPrintAsset(null)}>

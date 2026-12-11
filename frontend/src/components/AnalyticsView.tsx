@@ -71,11 +71,12 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
     <div className="space-y-6">
       {/* Filter & Export Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs no-print">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <select
+            aria-label="Report department"
             value={departmentId}
             onChange={(e) => setDepartmentId(Number(e.target.value))}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            className="min-h-11 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium @min-[36rem]:w-auto"
           >
             <option value={0}>All Departments</option>
             {departments.map((d) => (
@@ -85,9 +86,10 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
             ))}
           </select>
           <select
+            aria-label="Report category"
             value={categoryId}
             onChange={(e) => setCategoryId(Number(e.target.value))}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            className="min-h-11 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium @min-[36rem]:w-auto"
           >
             <option value={0}>All Categories</option>
             {categories.map((c) => (
@@ -97,9 +99,10 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
             ))}
           </select>
           <select
+            aria-label="Report date range"
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium"
+            className="min-h-11 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium @min-[36rem]:w-auto"
           >
             <option value={0}>All Time</option>
             <option value={7}>Last 7 Days</option>
@@ -217,8 +220,8 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
             {/* Charts Row */}
             <div className="grid grid-cols-1 @min-[56rem]:grid-cols-12 gap-5">
               {/* 14-day Trend Bar Chart */}
-              <div className="@min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                <div className="flex items-center justify-between mb-4">
+              <div className="min-w-0 @min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs @min-[36rem]:p-5">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <TrendingUp className="h-4 w-4 text-blue-600" />
@@ -238,12 +241,12 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                   </div>
                 </div>
 
-                <div className="flex h-44 items-end gap-1.5 pt-4">
+                <div className="flex h-36 items-end gap-0.5 pt-4 @min-[36rem]:gap-1.5">
                   {data.daily_trend.map((d) => {
                     const subH = Math.round((d.submitted / maxTrend) * 100);
                     const resH = Math.round((d.resolved / maxTrend) * 100);
                     return (
-                      <div key={d.date} className="group flex-1 flex flex-col items-center gap-1">
+                      <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center">
                         <div className="flex h-32 w-full items-end justify-center gap-0.5">
                           <div
                             title={`${d.date}: ${d.submitted} submitted`}
@@ -260,12 +263,13 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                             }`}
                           />
                         </div>
-                        <span className="text-[9px] text-slate-400 font-mono">
-                          {d.date.slice(5)}
-                        </span>
                       </div>
                     );
                   })}
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-1 font-mono text-[10px] text-slate-500">
+                  <span>{data.daily_trend[0]?.date.slice(5)}</span>
+                  <span>{data.daily_trend[data.daily_trend.length - 1]?.date.slice(5)}</span>
                 </div>
               </div>
 
@@ -356,7 +360,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
               </div>
 
               {/* Technician Leaderboard */}
-              <div className="@min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="min-w-0 @min-[56rem]:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                 <h3 className="text-sm font-bold text-slate-900 mb-1">
                   Technical Support Workload &amp; SLA Leaderboard
                 </h3>

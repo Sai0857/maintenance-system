@@ -81,8 +81,8 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-      <div className="max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="workspace-scroll-dialog fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs">
+      <div className="max-h-full w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
           <div className="flex items-center gap-2">
             <Camera className="h-4 w-4 text-blue-600" />
@@ -159,11 +159,17 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
   const [manualCode, setManualCode] = useState("");
   const [camStatus, setCamStatus] = useState("Looking for QR code...");
   const [hasCamera, setHasCamera] = useState(false);
+  const callbacks = useRef({ onClose, onDetected });
+
+  useEffect(() => {
+    callbacks.current = { onClose, onDetected };
+  }, [onClose, onDetected]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     let rafId = 0;
+    let lastScan = -Infinity;
 
     async function init() {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -184,24 +190,31 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
+        if (cancelled) return;
         setHasCamera(true);
         setCamStatus("Point camera at equipment QR sticker...");
 
-        const tick = () => {
+        const tick = (now: number) => {
           if (cancelled) return;
           const v = videoRef.current;
           const c = canvasRef.current;
-          if (v && c && v.readyState === v.HAVE_ENOUGH_DATA) {
-            c.width = v.videoWidth;
-            c.height = v.videoHeight;
-            const ctx = c.getContext("2d");
+          if (v && c && v.readyState >= v.HAVE_CURRENT_DATA && v.videoWidth && now - lastScan >= 120) {
+            lastScan = now;
+            const scale = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight));
+            const width = Math.round(v.videoWidth * scale);
+            const height = Math.round(v.videoHeight * scale);
+            if (c.width !== width || c.height !== height) {
+              c.width = width;
+              c.height = height;
+            }
+            const ctx = c.getContext("2d", { willReadFrequently: true });
             if (ctx) {
-              ctx.drawImage(v, 0, 0, c.width, c.height);
-              const imgData = ctx.getImageData(0, 0, c.width, c.height);
+              ctx.drawImage(v, 0, 0, width, height);
+              const imgData = ctx.getImageData(0, 0, width, height);
               const decoded = jsQR(imgData.data, imgData.width, imgData.height);
               if (decoded?.data) {
-                onDetected(decoded.data);
-                onClose();
+                callbacks.current.onDetected(decoded.data);
+                callbacks.current.onClose();
                 return;
               }
             }
@@ -210,7 +223,7 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
         };
         rafId = requestAnimationFrame(tick);
       } catch {
-        setCamStatus("Camera access unavailable. Close the scanner to continue without it.");
+        if (!cancelled) setCamStatus("Camera access unavailable. Close the scanner to continue without it.");
       }
     }
 
@@ -224,13 +237,13 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
         streamRef.current = null;
       }
     };
-  }, [open, onClose, onDetected]);
+  }, [open]);
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-      <div className="max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="workspace-scroll-dialog fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs">
+      <div className="max-h-full w-full min-w-0 max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
           <div className="flex items-center gap-2">
             <QrCode className="h-4 w-4 text-blue-600" />
