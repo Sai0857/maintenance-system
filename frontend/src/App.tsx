@@ -901,8 +901,15 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
+      <div
+        className={
+          mobilePreview
+            ? "workspace-shell phone-preview relative mx-auto flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-slate-50 lg:my-4 lg:h-[calc(100dvh-2rem)] lg:rounded-[2.2rem] lg:border-[8px] lg:border-slate-900 lg:shadow-2xl"
+            : "workspace-shell flex h-dvh flex-col lg:h-auto lg:min-h-dvh lg:flex-row"
+        }
+      >
       {jobAlert && (
-        <aside role="status" className="fixed inset-x-3 top-3 z-40 ml-auto max-w-sm rounded-2xl border border-sky-300 bg-white p-4 shadow-xl md:right-5">
+        <aside role="status" className="fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 ml-auto max-w-sm rounded-2xl border border-sky-300 bg-white p-4 shadow-xl lg:right-5">
           <div className="flex items-start gap-3">
             <Bell className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
             <div className="min-w-0 flex-1">
@@ -923,22 +930,14 @@ export default function App() {
       )}
       {/* Toast Banner */}
       {toast && (
-        <div className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-50 mx-auto w-fit max-w-[calc(100%-1.5rem)] wrap-anywhere rounded-xl md:bottom-6 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
+        <div role="status" className={`fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-50 mx-auto w-fit max-w-[calc(100%-1.5rem)] wrap-anywhere rounded-xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl ${mobilePreview ? "" : "lg:bottom-6"}`}>
           {toast}
         </div>
       )}
 
-      {/* Mobile Frame Preview Wrapper (when toggled on desktop) */}
-      <div
-        className={
-          mobilePreview
-            ? "relative mx-auto flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-slate-50 md:my-4 md:h-[calc(100dvh-2rem)] md:rounded-[2.2rem] md:border-[8px] md:border-slate-900 md:shadow-2xl"
-            : "flex h-dvh flex-col md:h-auto md:min-h-dvh md:flex-row"
-        }
-      >
         {/* Desktop Sidebar (hidden in mobile viewport or mobilePreview) */}
         {!mobilePreview && (
-          <aside className="hidden md:sticky md:top-0 md:flex md:h-screen md:w-64 md:flex-col border-r border-slate-200 bg-white no-print">
+          <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col border-r border-slate-200 bg-white no-print">
             <div className="flex items-center gap-2.5 border-b border-slate-100 px-5 py-4">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
                 <Building2 className="h-5 w-5" />
@@ -1012,7 +1011,7 @@ export default function App() {
             <div className="flex min-w-0 items-center gap-2.5">
               <div
                 className={`${
-                  mobilePreview ? "flex" : "flex md:hidden"
+                  mobilePreview ? "flex" : "flex lg:hidden"
                 } h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white`}
               >
                 <Building2 className="h-4 w-4" />
@@ -1027,7 +1026,7 @@ export default function App() {
                     ? user.role === "technician"
                       ? "Jobs"
                       : user.role === "employee" ? "My Complaints" : "Complaints"
-                    : section}
+                    : navItems.find((item) => item.id === section)?.label ?? section}
                 </h1>
               </div>
             </div>
@@ -1038,7 +1037,7 @@ export default function App() {
                 type="button"
                 onClick={() => setMobilePreview(!mobilePreview)}
                 title="Toggle Mobile App Preview"
-                className="hidden md:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="hidden lg:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
                 {mobilePreview ? (
                   <>
@@ -1054,7 +1053,7 @@ export default function App() {
               </button>
 
               {/* Notification Bell */}
-              <div className={mobilePreview || managerReadOnly ? "hidden" : "relative hidden md:block"} ref={notifContainerRef}>
+              <div className={mobilePreview || managerReadOnly ? "hidden" : "relative hidden lg:block"} ref={notifContainerRef}>
                 <button
                   type="button"
                   aria-label="Toggle Notifications"
@@ -1133,8 +1132,8 @@ export default function App() {
           {/* Content Scroll Area */}
           <main
             ref={contentRef}
-            className={`@container min-h-0 min-w-0 flex-1 overscroll-y-contain p-3 sm:p-5 ${
-              mobilePreview ? "overflow-y-auto md:p-3" : "overflow-y-auto md:overflow-y-visible"
+            className={`@container min-h-0 min-w-0 flex-1 overscroll-y-contain p-3 ${
+              mobilePreview ? "overflow-y-auto" : "overflow-y-auto sm:p-5 lg:overflow-y-visible"
             }`}
           >
             {loadError && (
@@ -1156,7 +1155,7 @@ export default function App() {
           <nav
             aria-label="Mobile navigation"
             className={`${
-              mobilePreview ? "flex" : "flex md:hidden"
+              mobilePreview ? "flex" : "flex lg:hidden"
             } z-30 shrink-0 border-t border-slate-200 bg-white px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] no-print`}
           >
             {[
@@ -1168,11 +1167,15 @@ export default function App() {
                 icon: ClipboardList,
               },
               { id: "alerts", label: "Alerts", icon: Bell, badge: unreadCount },
-              { id: "more", label: "More", icon: MoreHorizontal, badge: memberRequests.length },
-            ].filter((tab) => !managerReadOnly || !["report", "alerts"].includes(tab.id)).map((tab) => {
+              ...(canViewAdmin ? [{ id: "admin", label: "Admin", icon: Settings, badge: memberRequests.length }] : []),
+              ...(managerReadOnly ? [{ id: "analytics", label: "Reports", icon: BarChart3 }] : []),
+              { id: "more", label: "More", icon: MoreHorizontal },
+            ].filter((tab) => (!managerReadOnly || !["report", "alerts"].includes(tab.id)) &&
+              (!canViewAdmin || tab.id !== "report")).map((tab) => {
               const Icon = tab.icon;
               const active = section === tab.id ||
-                (tab.id === "more" && ["assets", "analytics", "admin", "profile"].includes(section));
+                (tab.id === "more" && (section === "assets" || section === "profile" ||
+                  (section === "analytics" && !managerReadOnly)));
               return (
                 <button
                   key={tab.id}

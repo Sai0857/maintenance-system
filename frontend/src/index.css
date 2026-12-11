@@ -10,6 +10,30 @@
   }
 }
 
+/* Keep the phone preview on the same layout and sizing rules as a real phone. */
+.phone-preview {
+  contain: paint;
+}
+
+.workspace-shell {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+@media (max-width: 63.999rem) {
+  #root :is(input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]), select, textarea) {
+    font-size: 16px;
+  }
+}
+
+.phone-preview :is(input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]), select, textarea) {
+  font-size: 16px;
+}
+
+.workspace-scroll-dialog {
+  padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right))
+    max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

@@ -200,7 +200,7 @@ export function ComplaintDetailModal({
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="complaint-detail-title" className={(inMobilePreview ? "absolute" : "fixed") + " inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs"}>
-      <div className="@container flex h-full min-w-0 w-full max-w-3xl flex-col bg-slate-50 shadow-2xl">
+      <div className="workspace-shell @container flex h-full min-w-0 w-full max-w-3xl flex-col bg-slate-50 shadow-2xl">
         {/* Sticky Top Bar */}
         <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-200 bg-white px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 @min-[36rem]:px-5">
           <div className="min-w-0">
