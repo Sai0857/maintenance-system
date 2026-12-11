@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
-import { MapPin, Plus, Printer, QrCode, Wrench, X } from "lucide-react";
+import { MapPin, Plus, Printer, QrCode, Search, Wrench, X } from "lucide-react";
 import { api } from "../api";
-import type { Asset, Category, Employee } from "../types";
+import type { Asset, AssetRegistrationRequest, Category, Employee } from "../types";
+import { formatRelativeTime } from "../utils";
+import { QrScannerModal } from "./CameraCaptureModal";
 
 interface AssetsQrViewProps {
   currentUser: Employee;
@@ -44,15 +46,88 @@ export function AssetsQrView({
   const [serialNumber, setSerialNumber] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState("");
+  const [requests, setRequests] = useState<AssetRegistrationRequest[]>([]);
+  const [requestError, setRequestError] = useState("");
+  const [requestRetry, setRequestRetry] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [reviewingRequest, setReviewingRequest] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
-  const canManageAssets = currentUser.role === "admin" || currentUser.role === "manager";
+  const isAdmin = currentUser.role === "admin";
+  const canManageAssets = isAdmin || currentUser.role === "technician";
+  const canSearch = canManageAssets;
+  const searchTerm = search.trim().toLowerCase();
+  const filteredAssets = assets.filter((asset) =>
+    [asset.asset_code, asset.qr_payload, asset.name].some((value) =>
+      value.toLowerCase().includes(searchTerm)
+    )
+  );
+  const registeredCodes = new Set(assets.map((asset) => asset.asset_code.toUpperCase()));
+  const pendingRequests = requests.filter((request) => !registeredCodes.has(request.details.asset_code));
+  const closeScanner = useCallback(() => setQrOpen(false), []);
+  const fillCodeFromQr = useCallback((value: string) => {
+    const identity = value.trim().replace(/^ECMM-ASSET:/i, "").trim().toUpperCase();
+    if (identity.length < 2 || identity.length > 50) {
+      setError("This QR code does not contain a valid asset identity. Enter the product code manually.");
+      return;
+    }
+    setCode(identity);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    let loading = false;
+    async function refreshRequests() {
+      if (loading) return;
+      loading = true;
+      try {
+        const items = await api.assetRegistrationRequests();
+        if (active) {
+          setRequests(items);
+          setRequestError("");
+        }
+      } catch (err) {
+        if (active) setRequestError(err instanceof Error ? err.message : "Could not load QR requests.");
+      } finally {
+        loading = false;
+      }
+    }
+    void refreshRequests();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refreshRequests();
+    }, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [isAdmin, requestRetry]);
+
+  const reviewRequest = ({ details }: AssetRegistrationRequest) => {
+    setReviewingRequest(true);
+    setCode(details.asset_code);
+    setName(details.name);
+    setCatId(details.category_id);
+    setBuilding(details.building);
+    setFloor(details.floor);
+    setRoom(details.room);
+    setWorkstation(details.workstation || "");
+    setSerialNumber(details.serial_number || "");
+    setError(null);
+    setNotice("");
+    setShowCreate(true);
+    requestAnimationFrame(() => document.getElementById("asset-code")?.focus());
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice("");
     setSaving(true);
     try {
-      await api.adminCreateAsset({
+      const details = {
         asset_code: code.trim().toUpperCase(),
         name: name.trim(),
         category_id: catId,
@@ -61,16 +136,26 @@ export function AssetsQrView({
         room: room.trim(),
         workstation: workstation.trim() || undefined,
         serial_number: serialNumber.trim() || undefined,
-      });
+      };
+      if (canManageAssets) {
+        await api.adminCreateAsset(details);
+        setRequests((remaining) => remaining.filter((request) => request.details.asset_code !== details.asset_code));
+        if (canSearch) setSearch(details.asset_code);
+        setNotice(`Registered ${details.asset_code} and generated its QR label.`);
+        onAssetCreated();
+      } else {
+        await api.requestAssetRegistration(details);
+        setNotice(`Request for ${details.asset_code} sent to the administrator.`);
+      }
       setCode("");
       setName("");
       setRoom("");
       setWorkstation("");
       setSerialNumber("");
+      setReviewingRequest(false);
       setShowCreate(false);
-      onAssetCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to register asset.");
+      setError(err instanceof Error ? err.message : "Could not save your QR registration.");
     } finally {
       setSaving(false);
     }
@@ -89,17 +174,64 @@ export function AssetsQrView({
             one-scan reporting.
           </p>
         </div>
-        {canManageAssets && (
           <button
             type="button"
-            onClick={() => setShowCreate(!showCreate)}
+            onClick={() => {
+              if (!showCreate && reviewingRequest) {
+                setReviewingRequest(false);
+                setCode("");
+                setName("");
+                setRoom("");
+                setWorkstation("");
+                setSerialNumber("");
+              }
+              setShowCreate(!showCreate);
+              setError(null);
+              setNotice("");
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
           >
             <Plus className="h-4 w-4" />
-            Register Equipment Asset
+            {canManageAssets ? "Add New Product" : "Request New QR Asset"}
           </button>
-        )}
       </div>
+
+      {notice && <p role="status" className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900">{notice}</p>}
+
+      {isAdmin && (pendingRequests.length > 0 || requestError) && (
+        <section className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+          <h3 className="text-sm font-bold text-amber-950">Pending QR Registration Requests</h3>
+          {requestError && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-rose-700">
+              <span>Could not load QR registration requests. {requestError}</span>
+              <button type="button" className="font-semibold underline" onClick={() => setRequestRetry((retry) => retry + 1)}>
+                Retry QR requests
+              </button>
+            </div>
+          )}
+          {pendingRequests.map((item) => (
+            <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white p-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{item.details.asset_code} · {item.details.name}</p>
+                <p className="text-xs text-slate-600">
+                  {item.details.building} · {item.details.floor} · {item.details.room}
+                </p>
+                <p className="text-xs text-slate-600">
+                  {item.requester.full_name} · {formatRelativeTime(item.created_at)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => reviewRequest(item)}
+                className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200"
+              >
+                Review Request
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
 
       {showCreate && (
         <form
@@ -107,17 +239,28 @@ export function AssetsQrView({
           className="rounded-2xl border border-blue-200 bg-white p-5 shadow-xs space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">New Equipment Asset</h3>
-            <button type="button" onClick={() => setShowCreate(false)}>
+            <h3 className="text-sm font-bold text-slate-900">{canManageAssets ? "Add New Product" : "QR Registration Request"}</h3>
+            <button type="button" aria-label="Close QR form" onClick={() => setShowCreate(false)}>
               <X className="h-4 w-4 text-slate-400" />
             </button>
           </div>
           {error && (
-            <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>
+            <div role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>
+          )}
+          {!reviewingRequest && (
+            <button type="button" onClick={() => setQrOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800">
+              <QrCode className="h-4 w-4" /> Scan QR to Fill Product Code
+            </button>
           )}
           <div className="grid grid-cols-1 @min-[36rem]:grid-cols-3 gap-3 text-xs">
             <input
               required
+              id="asset-code"
+              aria-label="Asset code"
+              minLength={2}
+              maxLength={50}
+              readOnly={reviewingRequest}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="Asset Code (e.g. AST-UPS-05)"
@@ -125,12 +268,16 @@ export function AssetsQrView({
             />
             <input
               required
+              aria-label="Equipment name"
+              minLength={2}
+              maxLength={160}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Equipment Name"
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
             />
             <select
+              aria-label="Equipment category"
               value={catId}
               onChange={(e) => setCatId(Number(e.target.value))}
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
@@ -143,6 +290,8 @@ export function AssetsQrView({
             </select>
             <input
               required
+              aria-label="Building"
+              maxLength={100}
               value={building}
               onChange={(e) => setBuilding(e.target.value)}
               placeholder="Building"
@@ -150,6 +299,8 @@ export function AssetsQrView({
             />
             <input
               required
+              aria-label="Floor"
+              maxLength={50}
               value={floor}
               onChange={(e) => setFloor(e.target.value)}
               placeholder="Floor"
@@ -157,6 +308,8 @@ export function AssetsQrView({
             />
             <input
               required
+              aria-label="Room or area"
+              maxLength={80}
               value={room}
               onChange={(e) => setRoom(e.target.value)}
               placeholder="Room / Area"
@@ -168,13 +321,29 @@ export function AssetsQrView({
             disabled={saving}
             className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
           >
-            {saving ? "Saving..." : "Save Asset & Generate QR"}
+            {saving ? "Saving..." : canManageAssets ? "Save Asset & Generate QR" : "Send Request to Admin"}
           </button>
         </form>
       )}
 
+      {canSearch && <label className="relative block">
+        <Search className="absolute left-3 top-3 h-4 w-4 text-slate-500" aria-hidden="true" />
+        <input
+          type="search"
+          aria-label="Search by QR number or product name"
+          placeholder="Search by QR number or product name"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pr-3 pl-9 text-sm"
+        />
+      </label>}
+      {filteredAssets.length === 0 && (
+        <p role="status" className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-600">
+          {searchTerm ? "No assets match your search." : "No QR assets have been registered yet."}
+        </p>
+      )}
       <div className="grid grid-cols-1 @min-[44rem]:grid-cols-2 @min-[68rem]:grid-cols-3 gap-4">
-        {assets.map((asset) => (
+        {filteredAssets.map((asset) => (
           <div
             key={asset.id}
             className="flex gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
@@ -230,6 +399,7 @@ export function AssetsQrView({
       </div>
 
       {/* Printable QR Sticker Modal */}
+      <QrScannerModal open={qrOpen} assets={[]} onClose={closeScanner} onDetected={fillCodeFromQr} />
       {printAsset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl space-y-4">

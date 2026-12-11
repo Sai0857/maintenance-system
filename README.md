@@ -9,16 +9,16 @@ A full-stack, mobile-first **Employee Complaint & Maintenance Management System*
 
 ## Implemented Capabilities
 
-1. **8-Stage Complaint Workflow & Immutable Audit Trail**:
-   - `Submitted` → `Under Verification` → `Approved` / `Rejected` (mandatory reason) / `More Information Required` → `Assigned` → `Accepted` → `In Progress` (`On Hold` / `Waiting for Parts`) → `Resolved` → `Closed` (with 1–5 star rating) or `Reopened`.
+1. **Department Complaint Queue & Audit Trail**:
+   - New complaints go directly to the category's support department. Its active technicians receive a notification, and one technician can accept the job. Work then moves through `Accepted` → `In Progress` (`On Hold` / `Waiting for Parts`) → `Resolved` → `Closed` (with a 1–5 star rating) or `Reopened`.
 2. **Role-Based Access Control (5 Roles)**:
    - **Employee**: Submit complaints with photos/QR asset scan, track own complaint timeline, reply to info requests, confirm closure or reopen, submit service ratings.
-   - **Manager**: Verify complaints, adjust priority/department routing, request info, reject with reason, assign/reassign technicians, trigger SLA escalation checks.
-   - **Technical Support**: Accept assigned tasks, log parts/materials required, upload progress & after photos, mark resolved with remarks.
+   - **Manager**: View complaint progress, analytics, and reports.
+   - **Technical Support**: Receive a dashboard alert for new department jobs, accept work, update progress, and resolve or return a complaint with remarks to the reporter.
    - **Department Head**: Cross-department operational KPIs, SLA tracking, repeat-asset hotspots, CSV/Excel report exports.
    - **Super Admin**: Manage employee accounts, departments, configurable categories & auto-routing rules, SLA target deadlines, and global audit trail.
 3. **Future-Ready Features**:
-   - **QR Code Equipment Reporting**: Scan or look up asset stickers (`AST-HVAC-01`, `AST-PRN-03`, `AST-ELC-09`, `AST-NET-14`, `AST-SAF-02`) to auto-fill category and building/floor/room.
+   - **QR Code Equipment Reporting**: Admins and technicians can search by QR number or product name, add products, and scan a QR code to fill in the product identifier. Members can submit QR registration requests to the admin registry.
    - **Smart Triage & Emergency Safety Guardrail**: Suggests category and priority as the user types and surfaces mandatory emergency callout instructions for Safety/Electrical hazards.
    - **Before & After Photo Comparison**: Side-by-side comparison of reported condition vs. completed repair photos.
    - **Operational KPIs & Predictive Hotspots**: Tracks verification time, acceptance time, resolution time by priority/category, overdue %, reopen rate %, CSAT ratings, and repeat equipment/location hotspots.

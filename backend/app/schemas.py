@@ -205,14 +205,22 @@ class AssetOut(ORMModel):
 
 
 class AssetCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     asset_code: str = Field(..., min_length=2, max_length=50)
     name: str = Field(..., min_length=2, max_length=160)
     category_id: int
     building: str = Field(..., min_length=1, max_length=100)
     floor: str = Field(..., min_length=1, max_length=50)
     room: str = Field(..., min_length=1, max_length=80)
-    workstation: Optional[str] = None
-    serial_number: Optional[str] = None
+    workstation: Optional[str] = Field(default=None, max_length=80)
+    serial_number: Optional[str] = Field(default=None, max_length=100)
+
+
+class AssetRegistrationRequestOut(ORMModel):
+    id: int
+    details: AssetCreate
+    requester: EmployeeSummary
+    created_at: datetime
 
 
 # --- Complaints & Workflow Schemas ---
@@ -358,7 +366,7 @@ class ComplaintDetail(ComplaintSummary):
 # --- Workflow Action Payloads ---
 
 class VerifyActionRequest(BaseModel):
-    action: str = Field(..., pattern="^(start_review|approve|reject|request_info)$")
+    action: str = Field(..., pattern="^(start_review|reject|request_info)$")
     priority: Optional[Priority] = None
     target_department_id: Optional[int] = None
     comments: Optional[str] = Field(default=None, max_length=2000)

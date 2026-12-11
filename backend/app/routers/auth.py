@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.database import get_db
-from app.models import Department, Employee, Notification, UserRole, utcnow
+from app.models import AccountRegistration, Department, Employee, Notification, UserRole, utcnow
 from app.schemas import AccountIdentity, ChangePasswordRequest, EmployeeSummary, LoginRequest, RegistrationRequest, TokenResponse
 from app.security import create_access_token, get_current_user, hash_password, password_fingerprint, verify_password
 
@@ -33,7 +33,7 @@ def register(payload: RegistrationRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="Select an active department.")
     employee_id = payload.employee_id.upper()
     email = payload.email.lower()
-    db.add(Employee(
+    employee = Employee(
         employee_id=employee_id,
         full_name=payload.full_name,
         email=email,
@@ -42,9 +42,11 @@ def register(payload: RegistrationRequest, db: Session = Depends(get_db)):
         role=UserRole.EMPLOYEE.value,
         password_hash=hash_password(payload.password),
         is_active=False,
-    ))
+    )
+    db.add(employee)
     try:
         db.flush()
+        db.add(AccountRegistration(employee_pk=employee.id))
         admins = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True).all()
         db.add_all([
             Notification(recipient_pk=admin.id, event_type="account_registration_requested",

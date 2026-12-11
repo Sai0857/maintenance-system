@@ -14,6 +14,7 @@ export type ComplaintStatus =
   | "on_hold"
   | "waiting_for_parts"
   | "resolved"
+  | "not_resolved"
   | "employee_confirmation"
   | "closed"
   | "reopened";
@@ -98,6 +99,18 @@ export interface Asset {
   workstation?: string | null;
   serial_number?: string | null;
   status: string;
+}
+
+export type AssetRegistrationDetails = Pick<Asset,
+  "asset_code" | "name" | "category_id" | "building" | "floor" | "room" |
+  "workstation" | "serial_number"
+>;
+
+export interface AssetRegistrationRequest {
+  id: number;
+  details: AssetRegistrationDetails;
+  requester: Employee;
+  created_at: string;
 }
 
 export interface ComplaintPhoto {

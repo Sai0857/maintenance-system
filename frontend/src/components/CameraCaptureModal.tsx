@@ -147,11 +147,12 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
 interface QrScannerModalProps {
   open: boolean;
   assets: Asset[];
+  allowManualEntry?: boolean;
   onClose: () => void;
   onDetected: (code: string) => void;
 }
 
-export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerModalProps) {
+export function QrScannerModal({ open, assets, allowManualEntry = false, onClose, onDetected }: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -166,7 +167,7 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
 
     async function init() {
       if (!navigator.mediaDevices?.getUserMedia) {
-        setCamStatus("Camera unavailable. Enter an Asset Code or pick a registered asset below.");
+        setCamStatus("Camera unavailable. Close the scanner to continue without it.");
         return;
       }
       try {
@@ -209,7 +210,7 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
         };
         rafId = requestAnimationFrame(tick);
       } catch {
-        setCamStatus("No camera access granted. Use quick asset selection or manual QR entry below.");
+        setCamStatus("Camera access unavailable. Close the scanner to continue without it.");
       }
     }
 
@@ -258,7 +259,7 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
           </div>
           <canvas ref={canvasRef} className="hidden" />
 
-          <form
+          {allowManualEntry && <form
             onSubmit={(e) => {
               e.preventDefault();
               if (manualCode.trim()) {
@@ -282,7 +283,7 @@ export function QrScannerModal({ open, assets, onClose, onDetected }: QrScannerM
             >
               Lookup
             </button>
-          </form>
+          </form>}
 
           {assets.length > 0 && (
             <div>

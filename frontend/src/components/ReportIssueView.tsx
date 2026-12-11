@@ -71,6 +71,7 @@ export function ReportIssueView({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdTicket, setCreatedTicket] = useState<ComplaintDetail | null>(null);
+  const [failedPhotos, setFailedPhotos] = useState(0);
 
   useEffect(() => {
     if (!categoryId && categories.length > 0) {
@@ -181,6 +182,7 @@ export function ReportIssueView({
     setLinkedAsset(null);
     setTriage(null);
     setCreatedTicket(null);
+    setFailedPhotos(0);
     setError(null);
   };
 
@@ -206,14 +208,21 @@ export function ReportIssueView({
         asset_id: linkedAsset?.id,
       });
 
-      for (const p of photos) {
-        const optimized = await compressImageFile(p.file);
-        await api.uploadPhoto(detail.id, optimized, "before", "Initial reported condition");
+      const uploaded = [...detail.photos];
+      let failed = 0;
+      for (const photo of photos) {
+        try {
+          const optimized = await compressImageFile(photo.file);
+          uploaded.push(await api.uploadPhoto(detail.id, optimized, "before", "Initial reported condition"));
+        } catch {
+          failed += 1;
+        }
       }
 
-      const refreshed = await api.getComplaint(detail.id);
-      setCreatedTicket(refreshed);
-      onSubmitted(refreshed);
+      const result = { ...detail, photos: uploaded, photo_count: uploaded.length };
+      setFailedPhotos(failed);
+      setCreatedTicket(result);
+      onSubmitted(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit complaint.");
     } finally {
@@ -235,10 +244,17 @@ export function ReportIssueView({
             {createdTicket.complaint_code}
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            Routed to <strong>{createdTicket.target_department?.name}</strong> for manager
-            verification. You will receive alerts as status progresses.
+            Sent to <strong>{createdTicket.target_department?.name}</strong> for technical support.
+            Follow updates in your complaint timeline.
           </p>
         </div>
+
+        {failedPhotos > 0 && (
+          <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            {failedPhotos === 1 ? "One photo could not be uploaded." : `${failedPhotos} photos could not be uploaded.`}
+            {" "}Open the complaint timeline and use the Photos tab to try again.
+          </p>
+        )}
 
         <div className="rounded-xl border border-slate-100 bg-slate-50 p-4 text-left text-xs space-y-1.5">
           <div className="flex justify-between">
@@ -486,7 +502,7 @@ export function ReportIssueView({
         {/* Priority */}
         <div>
           <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            3. Priority Level (Manager confirms during verification)
+            3. Priority Level
           </label>
           <div className="grid grid-cols-2 gap-2 @min-[25rem]:grid-cols-4">
             {(["low", "medium", "high", "critical"] as Priority[]).map((p) => {
@@ -630,6 +646,7 @@ export function ReportIssueView({
       <QrScannerModal
         open={qrOpen}
         assets={assets}
+        allowManualEntry={currentUser.role === "technician"}
         onClose={() => setQrOpen(false)}
         onDetected={handleQrDetected}
       />

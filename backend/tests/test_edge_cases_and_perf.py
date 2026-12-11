@@ -105,9 +105,13 @@ def test_registration_approval_and_admin_password_recovery(client: TestClient):
     admin = _login(client, "ADM-0001")
     employees = client.get("/api/admin/employees", headers=admin).json()
     employee = next(row for row in employees if row["employee_id"] == account["employee_id"])
+    assert employees[0]["id"] == employee["id"]
+    requests = client.get("/api/admin/employee-requests", headers=admin)
+    assert [item["id"] for item in requests.json()] == [employee["id"]]
     assert employee["role"] == "employee"
     path = f"/api/admin/employees/{employee['id']}"
     assert client.patch(path, headers=admin, json={"is_active": True}).status_code == 200
+    assert client.get("/api/admin/employee-requests", headers=admin).json() == []
     employee_session = _login(client, account["employee_id"], account["password"])
 
     unknown = client.post("/api/auth/forgot-password", json={**identity, "email": "wrong@example.com"})
@@ -143,16 +147,20 @@ def test_department_scoped_manager_and_internal_comments(client: TestClient):
     c6 = next(c for c in fac_list if c["complaint_code"] == "ECM-2026-0006")
     assert client.post(
         f"/api/complaints/{c6['id']}/verify",
-        json={"action": "approve"},
+        json={"action": "request_info", "comments": "More details please."},
         headers=it_mgr,
     ).status_code == 403
 
     # Internal comment on EMP-1001's complaint (ECM-2026-0002) hidden from employee
     c2 = next(c for c in mgr_list if c["complaint_code"] == "ECM-2026-0002")
+    assert client.post(
+        f"/api/complaints/{c2['id']}/comments", json={"body": "Manager update"}, headers=it_mgr
+    ).status_code == 403
+    admin = _login(client, "ADM-0001")
     c_post = client.post(
         f"/api/complaints/{c2['id']}/comments",
         json={"body": "Vendor warranty ticket #9981", "is_internal": True},
-        headers=it_mgr,
+        headers=admin,
     )
     assert c_post.status_code == 201
     assert c_post.json()["is_internal"] is True
@@ -168,7 +176,7 @@ def test_department_scoped_manager_and_internal_comments(client: TestClient):
 def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     emp = _login(client, "EMP-1001")
     mgr = _login(client, "MGR-2001")
-    tech = _login(client, "TECH-3001")
+    admin = _login(client, "ADM-0001")
 
     cats = client.get("/api/meta/categories", headers=emp).json()
     cat_id = cats[0]["id"]
@@ -190,14 +198,6 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     ).json()
     cid = created["id"]
 
-    # Cannot assign before approval
-    techs = client.get("/api/meta/technicians", headers=mgr).json()
-    assert client.post(
-        f"/api/complaints/{cid}/assign",
-        json={"technician_pk": techs[0]["id"]},
-        headers=mgr,
-    ).status_code == 400
-
     # Employee cannot confirm before resolved
     assert client.post(
         f"/api/complaints/{cid}/confirm",
@@ -206,10 +206,22 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     ).status_code == 400
 
     # start_review is idempotent
-    r1 = client.post(f"/api/complaints/{cid}/verify", json={"action": "start_review"}, headers=mgr)
-    r2 = client.post(f"/api/complaints/{cid}/verify", json={"action": "start_review"}, headers=mgr)
+    r1 = client.post(f"/api/complaints/{cid}/verify", json={"action": "start_review"}, headers=admin)
+    r2 = client.post(f"/api/complaints/{cid}/verify", json={"action": "start_review"}, headers=admin)
     assert r1.status_code == 200 and r2.status_code == 200
     assert len(r2.json()["status_history"]) == len(r1.json()["status_history"])
+
+    # Admin can manually dispatch an unclaimed job without approval.
+    techs = client.get("/api/meta/technicians", headers=admin).json()
+    assert client.post(f"/api/complaints/{cid}/assign",
+                       json={"technician_pk": techs[0]["id"]}, headers=mgr).status_code == 403
+    assigned = client.post(
+        f"/api/complaints/{cid}/assign",
+        json={"technician_pk": techs[0]["id"]},
+        headers=admin,
+    )
+    assert assigned.status_code == 200
+    assert assigned.json()["status"] == "assigned"
 
     # Oversized 3000x2000 JPEG is downscaled cleanly to <= 1920px and served with cache header
     big_img = Image.new("RGB", (3000, 2000), color=(29, 78, 216))
@@ -244,10 +256,6 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     emp1 = next(e for e in emps if e["employee_id"] == "EMP-1001")
     client.patch(f"/api/admin/employees/{emp1['id']}", json={"is_active": False}, headers=admin)
     assert client.post("/api/auth/login", json={"employee_id": "EMP-1001", "password": "Pass@123"}).status_code == 403
-
-    # Unused variable guard for tech
-    assert tech is not None
-
 
 def test_pagination_and_query_latency(client: TestClient):
     emp = _login(client, "EMP-1001")

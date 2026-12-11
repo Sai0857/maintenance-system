@@ -64,8 +64,6 @@ export function CategoryIcon({
 
 const PIPELINE_STEPS: { key: string; label: string }[] = [
   { key: "submitted", label: "Submitted" },
-  { key: "verification", label: "Verified" },
-  { key: "assigned", label: "Assigned" },
   { key: "accepted", label: "Accepted" },
   { key: "in_progress", label: "In Progress" },
   { key: "resolved", label: "Resolved" },
@@ -78,22 +76,20 @@ function getPipelineStageIndex(status: ComplaintStatus): number {
     case "under_verification":
     case "more_info_required":
     case "reopened":
-      return 0;
     case "approved":
-      return 1;
     case "assigned":
-      return 2;
+      return 0;
     case "accepted":
-      return 3;
+      return 1;
     case "in_progress":
     case "on_hold":
     case "waiting_for_parts":
-      return 4;
+      return 2;
     case "resolved":
     case "employee_confirmation":
-      return 5;
+      return 3;
     case "closed":
-      return 6;
+      return 4;
     case "rejected":
       return 1;
     default:
@@ -102,11 +98,14 @@ function getPipelineStageIndex(status: ComplaintStatus): number {
 }
 
 export function StatusPipeline({ status }: { status: ComplaintStatus }) {
+  if (status === "not_resolved") {
+    return <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-900">Returned to the reporter with technician remarks.</p>;
+  }
   if (status === "rejected") {
     return (
       <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
         <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
-        <span className="font-medium">Workflow stopped: Complaint was rejected during Manager Verification.</span>
+        <span className="font-medium">Complaint rejected. See the timeline for the reason.</span>
       </div>
     );
   }
@@ -117,7 +116,7 @@ export function StatusPipeline({ status }: { status: ComplaintStatus }) {
     <div className="w-full">
       <div className="grid grid-cols-2 gap-2 @min-[32rem]:flex @min-[32rem]:items-center @min-[32rem]:gap-1">
         {PIPELINE_STEPS.map((step, idx) => {
-          const isCompleted = idx < activeIndex || (status === "closed" && idx === 6);
+          const isCompleted = idx < activeIndex || status === "closed";
           const isCurrent = idx === activeIndex && status !== "closed";
           return (
             <React.Fragment key={step.key}>

@@ -52,6 +52,7 @@ import type {
 import {
   formatRelativeTime,
   formatSlaRemaining,
+  isDepartmentJob,
   ROLE_META,
 } from "./utils";
 
@@ -80,6 +81,9 @@ export default function App() {
   const [complaints, setComplaints] = useState<ComplaintSummary[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [memberRequests, setMemberRequests] = useState<Employee[]>([]);
+  const [memberRequestsError, setMemberRequestsError] = useState("");
+  const [dismissedJobAlerts, setDismissedJobAlerts] = useState<number[]>([]);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
 
   // Filters
@@ -114,6 +118,19 @@ export default function App() {
     setTimeout(() => setToast(null), 4000);
   };
 
+  const refreshMemberRequests = useCallback(async () => {
+    const token = getStoredToken();
+    try {
+      const requests = await api.adminEmployeeRequests();
+      if (token !== getStoredToken()) return;
+      setMemberRequests(requests);
+      setMemberRequestsError("");
+    } catch (err) {
+      if (token !== getStoredToken()) return;
+      setMemberRequestsError(err instanceof Error ? err.message : "The request failed.");
+    }
+  }, []);
+
   const loadWorkspaceData = useCallback(async (activeUser: Employee) => {
     setRefreshing(true);
     setLoadError(null);
@@ -132,7 +149,7 @@ export default function App() {
       setUnreadCount(notifRes.unread_count);
       setComplaints(list);
 
-      if (activeUser.role !== "employee") {
+      if (activeUser.role === "admin") {
         const techs = await api.technicians();
         setTechnicians(techs);
       } else {
@@ -146,14 +163,35 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (user?.role !== "admin") return;
+    void refreshMemberRequests();
+  }, [user, refreshMemberRequests]);
+
+  useEffect(() => {
     if (!user) return;
+    let active = true;
+    let polling = false;
     const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        loadWorkspaceData(user);
-      }
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [user, loadWorkspaceData]);
+      if (document.visibilityState !== "visible" || polling) return;
+      polling = true;
+      Promise.all([
+        api.listComplaints(),
+        api.notifications(),
+        user.role === "admin" ? refreshMemberRequests() : Promise.resolve(),
+      ]).then(([list, notifications]) => {
+        if (!active) return;
+        setComplaints(list);
+        setNotifications(notifications.items);
+        setUnreadCount(notifications.unread_count);
+      }).catch(() => {
+        // Keep the last successful response visible during a temporary connection failure.
+      }).finally(() => { polling = false; });
+    }, user.role === "technician" ? 5000 : 15000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [user, refreshMemberRequests]);
 
   useEffect(() => {
     if (!notifPopoverOpen) return;
@@ -203,6 +241,10 @@ export default function App() {
     setUser(null);
     setComplaints([]);
     setNotifications([]);
+    setMemberRequests([]);
+    setMemberRequestsError("");
+    setDismissedJobAlerts([]);
+    setUnreadCount(0);
     setSelectedComplaintId(null);
   };
 
@@ -226,10 +268,9 @@ export default function App() {
 
   const stats = useMemo(() => {
     const total = complaints.length;
-    const pendingVerify = complaints.filter((c) =>
-      ["submitted", "under_verification", "more_info_required", "reopened"].includes(c.status)
+    const awaitingSupport = complaints.filter((c) =>
+      ["submitted", "under_verification", "approved", "reopened"].includes(c.status)
     ).length;
-    const awaitingAssign = complaints.filter((c) => c.status === "approved").length;
     const inProgress = complaints.filter((c) =>
       ["assigned", "accepted", "in_progress", "on_hold", "waiting_for_parts"].includes(c.status)
     ).length;
@@ -240,13 +281,12 @@ export default function App() {
     const rejected = complaints.filter((c) => c.status === "rejected").length;
     const overdue = complaints.filter((c) => c.is_overdue).length;
     const actionNeededForEmployee = complaints.filter((c) =>
-      ["resolved", "employee_confirmation", "more_info_required"].includes(c.status)
+      ["resolved", "employee_confirmation", "more_info_required", "not_resolved"].includes(c.status)
     ).length;
 
     return {
       total,
-      pendingVerify,
-      awaitingAssign,
+      awaitingSupport,
       inProgress,
       resolvedConfirm,
       closed,
@@ -271,6 +311,21 @@ export default function App() {
   const roleMeta = ROLE_META[user.role];
   const canViewAnalytics = ["manager", "dept_head", "admin"].includes(user.role);
   const canViewAdmin = user.role === "admin";
+  const managerReadOnly = user.role === "manager";
+  const jobAlert = user.role === "technician" ? notifications.find((item) =>
+    item.event_type === "new_complaint" && !item.is_read && !dismissedJobAlerts.includes(item.id)
+    && complaints.some((complaint) => complaint.id === item.complaint_id && isDepartmentJob(complaint, user))
+  ) : undefined;
+  const dismissJobAlert = (alert: NotificationItem) => {
+    setDismissedJobAlerts((ids) => [...ids, alert.id]);
+    void api.markRead(alert.id).catch(() => undefined);
+  };
+  const memberRequestBadge = user.role === "admin" && memberRequests.length > 0 && (
+    <span aria-label={`${memberRequests.length} new member requests`}
+      className="ml-auto rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+      {memberRequests.length}
+    </span>
+  );
 
   const handleRunEscalation = async () => {
     const res = await api.runEscalations();
@@ -286,14 +341,14 @@ export default function App() {
 
   const navItems: { id: NavSection; label: string; icon: React.ElementType; show: boolean }[] = [
     { id: "home", label: "Dashboard", icon: Home, show: true },
-    { id: "report", label: "Report Issue", icon: FilePlus2, show: true },
+    { id: "report", label: "Report Issue", icon: FilePlus2, show: !managerReadOnly },
     {
       id: "tickets",
-      label: user.role === "technician" ? "Assigned Jobs" : "Complaints",
+      label: user.role === "technician" ? "Jobs" : user.role === "employee" ? "My Complaints" : "Complaints",
       icon: ClipboardList,
       show: true,
     },
-    { id: "assets", label: "QR Assets", icon: QrCode, show: true },
+    { id: "assets", label: "QR Assets", icon: QrCode, show: !managerReadOnly },
     { id: "analytics", label: "Analytics & Reports", icon: BarChart3, show: canViewAnalytics },
     { id: "admin", label: "Admin Console", icon: Settings, show: canViewAdmin },
   ];
@@ -321,6 +376,11 @@ export default function App() {
                   {c.complaint_code}
                 </span>
                 <StatusBadge status={c.status} />
+                {isDepartmentJob(c, user) && (
+                  <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                    Available to accept
+                  </span>
+                )}
                 <PriorityBadge priority={c.priority} />
                 {c.is_escalated && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700 border border-red-200">
@@ -397,12 +457,13 @@ export default function App() {
                 className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 text-left text-sm font-semibold text-slate-800 hover:bg-blue-50">
                 <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-blue-700" />
                 {label}
+                {id === "admin" && memberRequestBadge}
               </button>
             ))}
         </nav>
       );
     }
-    if (section === "report") {
+    if (section === "report" && !managerReadOnly) {
       return (
         <ReportIssueView
           currentUser={user}
@@ -427,7 +488,7 @@ export default function App() {
       );
     }
 
-    if (section === "assets") {
+    if (section === "assets" && !managerReadOnly) {
       return (
         <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Loading QR Registry...</div>}>
           <AssetsQrView
@@ -450,6 +511,9 @@ export default function App() {
           <AdminConsoleView
             departments={departments}
             categories={categories}
+            memberRequests={memberRequests}
+            memberRequestsError={memberRequestsError}
+            onRefreshMemberRequests={refreshMemberRequests}
             onMetadataChanged={() => loadWorkspaceData(user)}
           />
         </Suspense>
@@ -486,6 +550,8 @@ export default function App() {
                 onClick={async () => {
                   if (!n.is_read) await api.markRead(n.id);
                   if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
+                  if (n.event_type === "asset_registration_requested") setSection("assets");
+                  if (n.event_type === "account_registration_requested") setSection("admin");
                   await loadWorkspaceData(user);
                 }}
                 className={`w-full text-left rounded-2xl border p-4 text-xs transition-colors ${
@@ -636,22 +702,22 @@ export default function App() {
                   {user.role === "employee"
                     ? "Report workplace issues with photos or QR codes and track repairs in real time."
                     : user.role === "manager"
-                    ? "Review incoming complaints, verify severity, and dispatch technical support teams."
+                    ? "Track complaint progress and review analytics and reports."
                     : user.role === "technician"
-                    ? "Accept assigned field tasks, update repair progress, and upload completion evidence."
+                    ? "Accept jobs from your department queue and update repair progress."
                     : "Monitor organizational SLAs, overdue escalations, and operational compliance."}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button
+                {!managerReadOnly && <button
                   type="button"
                   onClick={() => setSection("report")}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-500"
                 >
                   <Plus className="h-4 w-4" />
                   Report Workplace Issue
-                </button>
-                {canViewAnalytics && (
+                </button>}
+                {canViewAnalytics && !managerReadOnly && (
                   <button
                     type="button"
                     onClick={handleRunEscalation}
@@ -670,14 +736,13 @@ export default function App() {
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <span>
-                    You have <strong>{stats.actionNeededForEmployee}</strong> complaint(s) awaiting
-                    your confirmation or additional details.
+                    You have <strong>{stats.actionNeededForEmployee}</strong> complaint updates to review.
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    setStatusFilter("resolved,employee_confirmation,more_info_required");
+                    setStatusFilter("resolved,employee_confirmation,more_info_required,not_resolved");
                     setSection("tickets");
                   }}
                   className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
@@ -692,21 +757,21 @@ export default function App() {
               {user.role === "employee" ? (
                 <>
                   <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
-                  <StatCard label="Pending Review" value={stats.pendingVerify} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,more_info_required"); setSection("tickets"); }} />
-                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("approved,assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
+                  <StatCard label="Awaiting Support" value={stats.awaitingSupport} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,approved,reopened"); setSection("tickets"); }} />
+                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
                   <StatCard label="Resolved / Closed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
                 </>
               ) : user.role === "technician" ? (
                 <>
-                  <StatCard label="Total Assigned" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
+                  <StatCard label="Available in Your Department" value={complaints.filter((c) => isDepartmentJob(c, user)).length} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
                   <StatCard label="Active Tasks" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress"); setSection("tickets"); }} />
                   <StatCard label="Overdue SLA" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
                   <StatCard label="Completed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
                 </>
               ) : (
                 <>
-                  <StatCard label="Needs Verification" value={stats.pendingVerify} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,more_info_required,reopened"); setSection("tickets"); }} />
-                  <StatCard label="Ready to Assign" value={stats.awaitingAssign} tone="blue" onClick={() => { setStatusFilter("approved"); setSection("tickets"); }} />
+                  <StatCard label="Awaiting Support" value={stats.awaitingSupport} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,approved,reopened"); setSection("tickets"); }} />
+                  <StatCard label="Waiting for Details" value={complaints.filter((c) => c.status === "more_info_required").length} tone="blue" onClick={() => { setStatusFilter("more_info_required"); setSection("tickets"); }} />
                   <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
                   <StatCard label="SLA Overdue" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
                 </>
@@ -737,13 +802,15 @@ export default function App() {
               className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value="">All Statuses</option>
-              <option value="submitted,under_verification,more_info_required,reopened">
-                Pending Verification
+              <option value="submitted,under_verification,approved,reopened">
+                Awaiting Support
               </option>
-              <option value="approved">Verified (Ready to Assign)</option>
+              <option value="more_info_required">Waiting for Details</option>
               <option value="assigned,accepted,in_progress">Active Execution</option>
               <option value="on_hold,waiting_for_parts">On Hold / Waiting Parts</option>
               <option value="resolved,employee_confirmation">Resolved · Confirm</option>
+              <option value="not_resolved">Cannot Be Resolved</option>
+              {user.role === "employee" && <option value="resolved,employee_confirmation,more_info_required,not_resolved">Updates to Review</option>}
               <option value="closed">Closed</option>
               <option value="rejected">Rejected</option>
             </select>
@@ -816,13 +883,44 @@ export default function App() {
           </button>
         </div>
 
-        {renderComplaintsList(filteredComplaints)}
+        {user.role === "technician" ? (
+          <>
+            <section className="space-y-2" aria-label="Department queue">
+              <h2 className="text-sm font-bold text-slate-900">Department Queue</h2>
+              {renderComplaintsList(filteredComplaints.filter((c) => isDepartmentJob(c, user)))}
+            </section>
+            <section className="space-y-2" aria-label="My jobs and reports">
+              <h2 className="text-sm font-bold text-slate-900">My Jobs and Reports</h2>
+              {renderComplaintsList(filteredComplaints.filter((c) => !isDepartmentJob(c, user)))}
+            </section>
+          </>
+        ) : renderComplaintsList(filteredComplaints)}
       </div>
     );
   };
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
+      {jobAlert && (
+        <aside role="status" className="fixed inset-x-3 top-3 z-40 ml-auto max-w-sm rounded-2xl border border-sky-300 bg-white p-4 shadow-xl md:right-5">
+          <div className="flex items-start gap-3">
+            <Bell className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-slate-900">New department complaint</p>
+              <p className="mt-1 break-words text-xs text-slate-700">{jobAlert.message}</p>
+            </div>
+          </div>
+          <div className="mt-3 flex justify-end gap-2">
+            <button type="button" className="rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"
+              onClick={() => dismissJobAlert(jobAlert)}>Dismiss</button>
+            <button type="button" className="rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white"
+              onClick={() => {
+                dismissJobAlert(jobAlert);
+                setSelectedComplaintId(jobAlert.complaint_id ?? null);
+              }}>View Job</button>
+          </div>
+        </aside>
+      )}
       {/* Toast Banner */}
       {toast && (
         <div className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-50 mx-auto w-fit max-w-[calc(100%-1.5rem)] wrap-anywhere rounded-xl md:bottom-6 bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
@@ -872,6 +970,7 @@ export default function App() {
                     >
                       <Icon className={`h-4 w-4 ${active ? "text-blue-600" : "text-slate-400"}`} />
                       {item.label}
+                      {item.id === "admin" && memberRequestBadge}
                     </button>
                   );
                 })}
@@ -926,8 +1025,8 @@ export default function App() {
                     ? "New Complaint"
                     : section === "tickets"
                     ? user.role === "technician"
-                      ? "Assigned Jobs"
-                      : "Complaints"
+                      ? "Jobs"
+                      : user.role === "employee" ? "My Complaints" : "Complaints"
                     : section}
                 </h1>
               </div>
@@ -955,7 +1054,7 @@ export default function App() {
               </button>
 
               {/* Notification Bell */}
-              <div className={mobilePreview ? "hidden" : "relative hidden md:block"} ref={notifContainerRef}>
+              <div className={mobilePreview || managerReadOnly ? "hidden" : "relative hidden md:block"} ref={notifContainerRef}>
                 <button
                   type="button"
                   aria-label="Toggle Notifications"
@@ -1004,6 +1103,8 @@ export default function App() {
                               if (!n.is_read) await api.markRead(n.id);
                               setNotifPopoverOpen(false);
                               if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
+                              if (n.event_type === "asset_registration_requested") setSection("assets");
+                              if (n.event_type === "account_registration_requested") setSection("admin");
                               await loadWorkspaceData(user);
                             }}
                             className={`w-full text-left px-4 py-3 text-xs hover:bg-slate-50 ${
@@ -1067,8 +1168,8 @@ export default function App() {
                 icon: ClipboardList,
               },
               { id: "alerts", label: "Alerts", icon: Bell, badge: unreadCount },
-              { id: "more", label: "More", icon: MoreHorizontal },
-            ].map((tab) => {
+              { id: "more", label: "More", icon: MoreHorizontal, badge: memberRequests.length },
+            ].filter((tab) => !managerReadOnly || !["report", "alerts"].includes(tab.id)).map((tab) => {
               const Icon = tab.icon;
               const active = section === tab.id ||
                 (tab.id === "more" && ["assets", "analytics", "admin", "profile"].includes(section));
@@ -1099,7 +1200,6 @@ export default function App() {
           complaintId={selectedComplaintId}
           inMobilePreview={mobilePreview}
           currentUser={user}
-          departments={departments}
           technicians={technicians}
           onClose={() => setSelectedComplaintId(null)}
           onUpdated={() => loadWorkspaceData(user)}

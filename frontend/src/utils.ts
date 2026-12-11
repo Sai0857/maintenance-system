@@ -1,4 +1,11 @@
-import type { ComplaintStatus, Priority, UserRole } from "./types";
+import type { ComplaintStatus, ComplaintSummary, Employee, Priority, UserRole } from "./types";
+
+export function isDepartmentJob(complaint: ComplaintSummary, user: Employee): boolean {
+  return user.role === "technician"
+    && !complaint.assigned_technician
+    && complaint.target_department?.id === user.department_id
+    && ["submitted", "under_verification", "approved", "reopened"].includes(complaint.status);
+}
 
 export const ROLE_META: Record<
   UserRole,
@@ -11,7 +18,7 @@ export const ROLE_META: Record<
     accent: "text-blue-600",
   },
   manager: {
-    label: "Verification Manager",
+    label: "Manager",
     shortLabel: "Manager",
     badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
     accent: "text-indigo-600",
@@ -46,12 +53,12 @@ export const STATUS_META: Record<
     dotClass: "bg-blue-500",
   },
   under_verification: {
-    label: "Under Verification",
+    label: "Under Review",
     badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
     dotClass: "bg-indigo-500",
   },
   approved: {
-    label: "Verified / Approved",
+    label: "Ready for Support",
     badgeClass: "bg-cyan-50 text-cyan-800 border-cyan-200",
     dotClass: "bg-cyan-500",
   },
@@ -94,6 +101,11 @@ export const STATUS_META: Record<
     label: "Resolved · Confirm",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     dotClass: "bg-emerald-500",
+  },
+  not_resolved: {
+    label: "Cannot Be Resolved",
+    badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
+    dotClass: "bg-rose-500",
   },
   employee_confirmation: {
     label: "Employee Confirmation",

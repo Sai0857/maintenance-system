@@ -348,7 +348,7 @@ def export_complaints_report(
     if format == "xlsx":
         headers.extend([
             "Reporter Email", "Reporter Phone", "Technician Email", "Technician Phone",
-            "Approved At (UTC)", "Resolution Remarks",
+            "Approved At (UTC)", "Resolution Remarks", "Accepted At (UTC)",
         ])
     rows_data = []
     for c in complaints:
@@ -386,6 +386,7 @@ def export_complaints_report(
                 c.assigned_technician.phone if c.assigned_technician else "",
                 approved_at.strftime("%Y-%m-%d %H:%M") if approved_at else "",
                 c.resolution_notes or "",
+                c.accepted_at.strftime("%Y-%m-%d %H:%M") if c.accepted_at else "",
             ])
 
     stamp = now.strftime("%Y%m%d_%H%M")

@@ -30,6 +30,7 @@ TERMINAL_OR_PAUSED_SLA_STATUSES = {
     ComplaintStatus.REJECTED.value,
     ComplaintStatus.CLOSED.value,
     ComplaintStatus.RESOLVED.value,
+    ComplaintStatus.NOT_RESOLVED.value,
     ComplaintStatus.EMPLOYEE_CONFIRMATION.value,
 }
 
