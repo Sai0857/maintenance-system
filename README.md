@@ -74,3 +74,18 @@ Build the Android release with `android/build-local.ps1` using `-PublicUrl`, `-S
 ```powershell
 python -m pytest backend/tests -v
 ```
+
+### Browser workflow test
+
+The browser test uses Chrome and the Node Playwright package. It starts a local
+server on a random loopback port, creates a temporary SQLite database and upload
+folder, then removes them when it finishes. It exercises all five roles, QR
+selection, the complaint lifecycle, mobile layouts, history search and session
+recovery. Run from the repository root with the backend requirements and the
+frontend dependencies installed.
+
+```sh
+npm --prefix frontend install --no-save --package-lock=false playwright
+npm --prefix frontend run build
+python backend/tests/run_browser.py
+```

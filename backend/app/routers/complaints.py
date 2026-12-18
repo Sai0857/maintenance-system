@@ -311,14 +311,15 @@ def list_complaints(
             )
         )
 
+    query = query.order_by(Complaint.created_at.desc(), Complaint.id.desc())
     if overdue_only:
-        rows = query.order_by(Complaint.created_at.desc()).all()
+        rows = query.all()
         now = utcnow()
         summaries = [serialize_complaint_summary(c, now) for c in rows]
         summaries = [s for s in summaries if s.is_overdue]
         return summaries[offset : offset + limit]
 
-    rows = query.order_by(Complaint.created_at.desc()).offset(offset).limit(limit).all()
+    rows = query.offset(offset).limit(limit).all()
     now = utcnow()
     return [serialize_complaint_summary(c, now) for c in rows]
 

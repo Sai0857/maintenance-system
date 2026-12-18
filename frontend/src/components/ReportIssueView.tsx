@@ -22,7 +22,7 @@ import type {
   Priority,
   TriageSuggestion,
 } from "../types";
-import { compressImageFile, PRIORITY_META } from "../utils";
+import { compressImageFile, isReportableAsset, PRIORITY_META } from "../utils";
 import { CameraCaptureModal, QrScannerModal } from "./CameraCaptureModal";
 import { CategoryIcon } from "./StatusPipeline";
 
@@ -74,6 +74,7 @@ export function ReportIssueView({
   const [linkedAsset, setLinkedAsset] = useState<Asset | null>(null);
 
   const [photos, setPhotos] = useState<PendingPhoto[]>([]);
+  const [photoMessage, setPhotoMessage] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [triage, setTriage] = useState<TriageSuggestion | null>(null);
@@ -83,6 +84,10 @@ export function ReportIssueView({
   const [failedPhotos, setFailedPhotos] = useState(0);
   const [confirmLeaving, setConfirmLeaving] = useState(false);
   const discardDialog = useRef<HTMLDialogElement>(null);
+  const errorBanner = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorBanner.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   const pendingPhotos = useRef(photos);
   const draft = !createdTicket && Boolean(
     title || description || contactEmail || contactPhone || room || workstation || locationNotes ||
@@ -117,17 +122,19 @@ export function ReportIssueView({
 
   // Debounced smart triage suggestion + safety notice check
   useEffect(() => {
-    if (title.trim().length < 3 && description.trim().length < 5) {
-      setTriage(null);
-      return;
-    }
+    setTriage(null);
+    if (title.trim().length < 3 && description.trim().length < 5) return;
+    let active = true;
     const timer = setTimeout(() => {
       api
         .suggestTriage(title, description)
-        .then(setTriage)
+        .then((suggestion) => { if (active) setTriage(suggestion); })
         .catch(() => {});
     }, 350);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [title, description]);
 
   const selectedCategory = useMemo(
@@ -135,9 +142,7 @@ export function ReportIssueView({
     [categories, categoryId]
   );
   const reportableAssets = useMemo(
-    () => assets.filter((asset) =>
-      asset.category?.slug === "it_computer" || categories.some((category) => category.id === asset.category_id)
-    ),
+    () => assets.filter((asset) => isReportableAsset(asset, categories)),
     [assets, categories]
   );
 
@@ -184,24 +189,22 @@ export function ReportIssueView({
   };
 
   const addPhotoFiles = (files: FileList | File[]) => {
-    const incoming: PendingPhoto[] = [];
-    Array.from(files).forEach((file) => {
-      if (!file.type.startsWith("image/")) return;
-      incoming.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      });
+    const selected = Array.from(files);
+    const accepted = selected.filter((file) => ["image/png", "image/jpeg", "image/webp"].includes(file.type))
+      .slice(0, 5 - photos.length);
+    setPhotoMessage(accepted.length < selected.length
+      ? "Some files were skipped. Attach up to five JPEG, PNG or WebP photos." : "");
+    const incoming = accepted.map((file) => {
+      const previewUrl = URL.createObjectURL(file);
+      return { id: previewUrl, file, previewUrl };
     });
-    setPhotos((prev) => [...prev, ...incoming].slice(0, 5));
+    setPhotos([...photos, ...incoming]);
   };
 
   const removePhoto = (id: string) => {
-    setPhotos((prev) => {
-      const target = prev.find((p) => p.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((p) => p.id !== id);
-    });
+    URL.revokeObjectURL(id);
+    setPhotos(photos.filter((photo) => photo.id !== id));
+    setPhotoMessage("");
   };
 
   const captureGps = () => {
@@ -223,6 +226,11 @@ export function ReportIssueView({
   const resetForm = () => {
     photos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
     setPhotos([]);
+    setPhotoMessage("");
+    setCategoryId(categories[0]?.id ?? 0);
+    setBuilding("HQ Tower A");
+    setFloor("Floor 2");
+    setGps(null);
     setTitle("");
     setDescription("");
     setContactEmail("");
@@ -241,6 +249,7 @@ export function ReportIssueView({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -285,7 +294,7 @@ export function ReportIssueView({
 
   if (createdTicket) {
     return (
-      <div className="mx-auto max-w-xl rounded-2xl border border-teal-200 bg-white p-6 shadow-sm text-center space-y-5">
+      <div className="mx-auto max-w-xl wrap-anywhere rounded-2xl border border-teal-200 bg-white p-6 shadow-sm text-center space-y-5">
         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-teal-50 text-teal-600">
           <CheckCircle2 className="h-8 w-8" />
         </div>
@@ -377,7 +386,7 @@ export function ReportIssueView({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Submitting As (Auto-Populated)
+            Reporting as
           </p>
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm">
             <span className="font-bold text-slate-900">{currentUser.full_name}</span>
@@ -385,7 +394,7 @@ export function ReportIssueView({
               {currentUser.employee_id}
             </span>
             <span className="text-xs text-slate-500">
-              · {currentUser.department?.name} ({currentUser.designation})
+              {currentUser.department?.name}{currentUser.designation && ` · ${currentUser.designation}`}
             </span>
           </div>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
@@ -408,7 +417,7 @@ export function ReportIssueView({
       </div>
 
       {linkedAsset && (
-        <div className="flex items-center justify-between rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
+        <div className="flex items-center justify-between gap-2 wrap-anywhere rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
           <div className="flex items-center gap-2">
             <QrCode className="h-4 w-4 text-teal-700 shrink-0" />
             <span>
@@ -419,6 +428,7 @@ export function ReportIssueView({
           </div>
           <button
             type="button"
+            aria-label="Unlink asset"
             onClick={() => setLinkedAsset(null)}
             className="rounded-md p-1 text-teal-700 hover:bg-teal-100"
           >
@@ -444,7 +454,7 @@ export function ReportIssueView({
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+        <div role="alert" ref={errorBanner} className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
           {error}
         </div>
       )}
@@ -464,7 +474,7 @@ export function ReportIssueView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setCategoryId(cat.id)}
-                  className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                  className={`flex min-h-14 items-center gap-2 rounded-xl border p-2 text-left transition-all @min-[36rem]:p-3 ${
                     active
                       ? "border-blue-600 bg-blue-50/70 text-blue-900 ring-2 ring-blue-100"
                       : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
@@ -477,7 +487,11 @@ export function ReportIssueView({
                   >
                     <CategoryIcon icon={cat.icon} className="h-4 w-4" />
                   </div>
-                  <span className="min-w-0 break-words text-sm font-semibold">{cat.name}</span>
+                  <span className="min-w-0 break-words text-sm font-semibold">
+                    {cat.name.split("/").map((part, index) => (
+                      <React.Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</React.Fragment>
+                    ))}
+                  </span>
                 </button>
               );
             })}
@@ -489,12 +503,13 @@ export function ReportIssueView({
 
         {/* Title & Description */}
         <div className="space-y-3">
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-            2. Issue Summary &amp; Details
+          <label htmlFor="issue-title" className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+            2. Issue Summary <span aria-hidden="true" className="text-rose-700">*</span>
           </label>
           <input
             type="text"
             required
+            id="issue-title"
             minLength={4}
             maxLength={200}
             value={title}
@@ -594,6 +609,7 @@ export function ReportIssueView({
                 <button
                   key={p}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setPriority(p)}
                   className={`min-h-11 rounded-xl border py-2 text-sm font-semibold transition-all ${
                     active
@@ -625,37 +641,53 @@ export function ReportIssueView({
             </button>
           </div>
           <div className="grid grid-cols-1 gap-3 @min-[36rem]:grid-cols-2">
-            <input
-              type="text"
-              required
-              value={building}
-              onChange={(e) => setBuilding(e.target.value)}
-              placeholder="Building / Site (e.g., HQ Tower A)"
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
-            />
-            <input
-              type="text"
-              required
-              value={floor}
-              onChange={(e) => setFloor(e.target.value)}
-              placeholder="Floor (e.g., Floor 3)"
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
-            />
-            <input
-              type="text"
-              required
-              value={room}
-              onChange={(e) => setRoom(e.target.value)}
-              placeholder="Room / Area (e.g., Conf Room B-302)"
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
-            />
-            <input
-              type="text"
-              value={workstation}
-              onChange={(e) => setWorkstation(e.target.value)}
-              placeholder="Workstation / Equipment ID (optional)"
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
-            />
+            <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+              <span>Building / site <span aria-hidden="true" className="text-rose-700">*</span></span>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={building}
+                onChange={(e) => setBuilding(e.target.value)}
+                placeholder="e.g. HQ Tower A"
+                className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </label>
+            <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+              <span>Floor <span aria-hidden="true" className="text-rose-700">*</span></span>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={floor}
+                onChange={(e) => setFloor(e.target.value)}
+                placeholder="e.g. Floor 3"
+                className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </label>
+            <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+              <span>Room / area <span aria-hidden="true" className="text-rose-700">*</span></span>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={room}
+                onChange={(e) => setRoom(e.target.value)}
+                placeholder="e.g. Conference room B-302"
+                className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </label>
+            <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+              <span>Workstation / equipment ID (optional)</span>
+              <input
+                type="text"
+                maxLength={100}
+                value={workstation}
+                onChange={(e) => setWorkstation(e.target.value)}
+                placeholder="e.g. WS-310"
+                className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </label>
           </div>
         </div>
 
@@ -683,11 +715,13 @@ export function ReportIssueView({
                 className="hidden"
                 onChange={(e) => {
                   if (e.target.files) addPhotoFiles(e.target.files);
+                  e.target.value = "";
                 }}
               />
             </label>
           </div>
 
+          {photoMessage && <p role="status" className="text-sm text-amber-800">{photoMessage}</p>}
           {photos.length > 0 && (
             <div className="grid grid-cols-3 @min-[36rem]:grid-cols-5 gap-2.5 pt-1">
               {photos.map((p) => (
@@ -698,8 +732,9 @@ export function ReportIssueView({
                   <img src={p.previewUrl} alt="Preview" className="h-full w-full object-cover" />
                   <button
                     type="button"
+                    aria-label={`Remove ${p.file.name}`}
                     onClick={() => removePhoto(p.id)}
-                    className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 p-1 text-white hover:bg-rose-600"
+                    className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 p-2.5 text-white hover:bg-rose-600"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -728,7 +763,7 @@ export function ReportIssueView({
       <QrScannerModal
         open={qrOpen}
         assets={reportableAssets}
-        allowManualEntry={currentUser.role === "technician"}
+        allowManualEntry={currentUser.role === "technician" || currentUser.role === "admin"}
         onClose={() => setQrOpen(false)}
         onDetected={handleQrDetected}
       />

@@ -434,6 +434,7 @@ export function AdminConsoleView({
                 required
                 type="password"
                 minLength={6}
+                maxLength={72}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Initial Password"

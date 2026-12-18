@@ -42,7 +42,7 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-export function onExternalSessionChange(listener: () => void): () => void {
+export function onSessionEnded(listener: () => void): () => void {
   const handleStorage = (event: StorageEvent) => {
     if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return;
     if (getStoredToken() === sessionToken) return;
@@ -52,7 +52,11 @@ export function onExternalSessionChange(listener: () => void): () => void {
     listener();
   };
   window.addEventListener("storage", handleStorage);
-  return () => window.removeEventListener("storage", handleStorage);
+  window.addEventListener("ecmms-session-ended", listener);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener("ecmms-session-ended", listener);
+  };
 }
 
 async function fetchResponse(path: string, options: RequestInit = {}): Promise<Response> {
@@ -65,8 +69,21 @@ async function fetchResponse(path: string, options: RequestInit = {}): Promise<R
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, { ...options, headers, signal: options.signal ?? sessionRequests.signal });
+  const signal = options.signal ?? sessionRequests.signal;
+  let res: Response;
+  try {
+    res = await fetch(path, { ...options, headers, signal });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error("Couldn’t reach ECMMS. Check your connection and try again.");
+  }
   if (!res.ok) {
+    // A forbidden action does not invalidate an otherwise valid login.
+    if (token && token === sessionToken && token === getStoredToken() &&
+        (res.status === 401 || (path === "/api/auth/me" && res.status === 403))) {
+      setStoredToken(null);
+      window.dispatchEvent(new Event("ecmms-session-ended"));
+    }
     let message = `Request failed (${res.status})`;
     try {
       const data = await res.json();
@@ -102,7 +119,7 @@ export const api = {
       body: JSON.stringify({ employee_id, password }),
     }),
 
-  me: () => request<Employee>("/api/auth/me"),
+  me: (signal: AbortSignal) => request<Employee>("/api/auth/me", { signal }),
 
   authOptions: () => request<{
     departments: Pick<Department, "id" | "name">[];
@@ -156,6 +173,8 @@ export const api = {
     overdue_only?: boolean;
     mine_only?: boolean;
     search?: string;
+    limit?: number;
+    offset?: number;
   }) => {
     const sp = new URLSearchParams();
     if (params?.status) sp.set("status", params.status);
@@ -165,6 +184,8 @@ export const api = {
     if (params?.overdue_only) sp.set("overdue_only", "true");
     if (params?.mine_only) sp.set("mine_only", "true");
     if (params?.search) sp.set("search", params.search);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    if (params?.offset) sp.set("offset", String(params.offset));
     const qs = sp.toString();
     return request<ComplaintSummary[]>(`/api/complaints${qs ? `?${qs}` : ""}`);
   },

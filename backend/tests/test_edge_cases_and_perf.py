@@ -1,52 +1,8 @@
 from io import BytesIO
-from pathlib import Path
-import sys
 import time
 
 from fastapi.testclient import TestClient
 from PIL import Image
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-
-from app.config import settings
-from app.database import Base, get_db
-from app.main import app
-from app.seed import seed_database
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
-
-    test_engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    Base.metadata.create_all(bind=test_engine)
-
-    db = TestingSession()
-    seed_database(db)
-    db.close()
-
-    def override_get_db():
-        session = TestingSession()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as tc:
-        yield tc
-    app.dependency_overrides.clear()
 
 
 def _login(tc: TestClient, employee_id: str, password: str = "Pass@123") -> dict:
@@ -72,6 +28,14 @@ def test_auth_security_and_password_change(client: TestClient):
         headers=headers,
     )
     assert wrong_cur.status_code == 400
+
+    for too_long in ("A" * 73, "é" * 37):
+        invalid = client.post(
+            "/api/auth/change-password",
+            json={"current_password": "Pass@123", "new_password": too_long},
+            headers=headers,
+        )
+        assert invalid.status_code == 422
 
     ok_change = client.post(
         "/api/auth/change-password",
@@ -294,6 +258,10 @@ def test_only_it_manager_provisioning_and_priority_changes(client: TestClient):
     }
     assert client.post("/api/admin/employees", json={**account, "department_id": facilities["id"]}, headers=admin).status_code == 422
     assert client.post("/api/admin/employees", json={**account, "managed_department_id": facilities["id"]}, headers=admin).status_code == 422
+    invalid_password = client.post(
+        "/api/admin/employees", json={**account, "password": "é" * 37}, headers=admin
+    )
+    assert invalid_password.status_code == 422
     created = client.post("/api/admin/employees", json=account, headers=admin)
     assert created.status_code == 201
     manager = _login(client, "MGR-SCOPE", "Temporary123")

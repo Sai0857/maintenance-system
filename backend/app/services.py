@@ -50,7 +50,6 @@ VERIFICATION_PENDING_STATUSES = {
     ComplaintStatus.SUBMITTED.value,
     ComplaintStatus.UNDER_VERIFICATION.value,
     ComplaintStatus.MORE_INFO_REQUIRED.value,
-    ComplaintStatus.REOPENED.value,
 }
 
 DEFAULT_SLA_BY_PRIORITY = {

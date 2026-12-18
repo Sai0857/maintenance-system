@@ -34,7 +34,7 @@ import {
   compressImageFile,
   formatDateTime,
   formatRelativeTime,
-  formatSlaRemaining,
+  complaintSla,
   isDepartmentJob,
   PRIORITY_META,
   STATUS_META,
@@ -210,6 +210,7 @@ export function ComplaintDetailModal({
     });
   };
 
+  const sla = complaint && complaintSla(complaint);
   const isAdmin = currentUser.role === "admin";
   const readOnly = currentUser.role === "manager";
   const isReporter = !readOnly && (complaint?.reporter?.id === currentUser.id || isAdmin);
@@ -278,7 +279,7 @@ export function ComplaintDetailModal({
               )}
             </div>
             <h2 id="complaint-detail-title" className="mt-1 wrap-anywhere text-base font-bold text-slate-900">
-              {complaint?.title || "Loading complaint..."}
+              {complaint?.title || (error ? "Complaint unavailable" : "Loading complaint...")}
             </h2>
           </div>
           <button
@@ -292,10 +293,12 @@ export function ComplaintDetailModal({
         </div>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] @min-[36rem]:p-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain wrap-anywhere p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] @min-[36rem]:p-5">
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
               {error}
+              {!complaint && <button type="button" className="min-h-11 rounded-xl bg-rose-700 px-4 font-bold text-white"
+                onClick={() => loadDetail(complaintId)}>Retry</button>}
             </div>
           )}
 
@@ -348,9 +351,9 @@ export function ComplaintDetailModal({
                   <div className="space-y-4">
                     {/* Info & Metadata Grid */}
                     <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4">
-                      <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
+                      {complaint.description && <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
                         {complaint.description}
-                      </p>
+                      </p>}
 
                       <div className="grid grid-cols-1 @min-[36rem]:grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs">
                         <div className="flex items-start gap-2">
@@ -431,20 +434,15 @@ export function ComplaintDetailModal({
                         <div className="flex items-start gap-2">
                           <Clock className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
                           <div>
-                            <div className="text-slate-400">SLA Target Resolution</div>
+                            <div className="text-slate-500">Service deadline</div>
                             <div
                               className={`font-semibold ${
                                 complaint.is_overdue ? "text-rose-600" : "text-slate-800"
                               }`}
                             >
-                              {formatSlaRemaining(
-                                complaint.sla_resolve_due_at,
-                                ["resolved", "closed", "rejected"].includes(complaint.status)
-                              )}
+                              {sla?.text}
                             </div>
-                            <div className="text-slate-500">
-                              Due {formatDateTime(complaint.sla_resolve_due_at)}
-                            </div>
+                            {sla?.due && <div className="text-slate-500">Due {formatDateTime(sla.due)}</div>}
                           </div>
                         </div>
                       </div>
@@ -819,7 +817,7 @@ export function ComplaintDetailModal({
                               type="text"
                               value={partsRequired}
                               onChange={(e) => setPartsRequired(e.target.value)}
-                              placeholder="e.g. 20A GFCI Socket, P-trap gasket"
+                              placeholder="e.g. toner cartridge, Ethernet cable"
                               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                             />
                           </div>
@@ -951,7 +949,7 @@ export function ComplaintDetailModal({
                         ) && (
                           <div className="border-t border-slate-100 pt-3 space-y-2">
                             <label className="block text-xs font-semibold text-slate-700">
-                              Resolution Summary (required to mark Resolved)
+                              Resolution Summary *
                             </label>
                             <textarea
                               rows={2}
@@ -1054,7 +1052,7 @@ export function ComplaintDetailModal({
                             value={commentBody}
                             onChange={(e) => setCommentBody(e.target.value)}
                             placeholder="Add a comment or update..."
-                            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+                            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
                           />
                           <button
                             type="submit"

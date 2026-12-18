@@ -1,4 +1,8 @@
-import type { ComplaintStatus, ComplaintSummary, Employee, Priority, UserRole } from "./types";
+import type { Asset, Category, ComplaintStatus, ComplaintSummary, Employee, Priority, UserRole } from "./types";
+
+export function isReportableAsset(asset: Asset, categories: Category[]) {
+  return asset.category?.slug === "it_computer" || categories.some((category) => category.id === asset.category_id);
+}
 
 export function isDepartmentJob(complaint: ComplaintSummary, user: Employee): boolean {
   return user.role === "technician"
@@ -181,9 +185,21 @@ export function formatRelativeTime(iso?: string | null): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export function formatSlaRemaining(dueIso?: string | null, isClosedOrResolved?: boolean): string {
-  if (!dueIso) return "No SLA";
-  if (isClosedOrResolved) return "Completed";
+export function complaintSla(c: ComplaintSummary) {
+  if (["resolved", "employee_confirmation", "closed", "rejected", "not_resolved"].includes(c.status)) {
+    const text = c.status === "not_resolved" ? "Returned to reporter"
+      : c.status === "rejected" ? "Rejected" : "Completed";
+    return { text, due: null };
+  }
+  const review = ["submitted", "under_verification", "more_info_required"].includes(c.status)
+    && c.sla_verify_due_at && (!c.sla_resolve_due_at ||
+      parseUtcDate(c.sla_verify_due_at) <= parseUtcDate(c.sla_resolve_due_at));
+  const due = review ? c.sla_verify_due_at : c.sla_resolve_due_at;
+  if (!due) return { text: "No SLA", due: null };
+  return { text: `${review ? "Review" : "Resolution"} · ${formatSlaRemaining(due)}`, due };
+}
+
+function formatSlaRemaining(dueIso: string): string {
   const diffMs = parseUtcDate(dueIso).getTime() - Date.now();
   const absMins = Math.round(Math.abs(diffMs) / 60000);
   const hrs = Math.floor(absMins / 60);
@@ -211,8 +227,7 @@ export async function compressImageFile(
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error("Image decode failed"));
       el.src = imgUrl;
-    });
-    URL.revokeObjectURL(imgUrl);
+    }).finally(() => URL.revokeObjectURL(imgUrl));
 
     const { naturalWidth: w, naturalHeight: h } = img;
     if (!w || !h) return file;

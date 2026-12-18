@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.models import ComplaintStatus, PhotoType, Priority, UserRole
 
@@ -17,9 +17,18 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=4, max_length=128)
 
 
+def check_password_bytes(password: str) -> str:
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 bytes.")
+    return password
+
+
+NewPassword = Annotated[str, AfterValidator(check_password_bytes)]
+
+
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=4, max_length=128)
-    new_password: str = Field(..., min_length=6, max_length=128)
+    new_password: NewPassword = Field(min_length=6, max_length=72)
 
 
 class AccountIdentity(BaseModel):
@@ -33,14 +42,7 @@ class AccountIdentity(BaseModel):
 
 
 class NewPasswordRequest(BaseModel):
-    password: str = Field(min_length=8, max_length=72)
-
-    @field_validator("password")
-    @classmethod
-    def check_password_bytes(cls, password: str) -> str:
-        if len(password.encode("utf-8")) > 72:
-            raise ValueError("Password must be at most 72 bytes.")
-        return password
+    password: NewPassword = Field(min_length=8, max_length=72)
 
 
 class RegistrationRequest(AccountIdentity, NewPasswordRequest):
@@ -118,7 +120,7 @@ class EmployeeCreate(BaseModel):
     department_id: int
     designation: str = Field(default="Staff", max_length=120)
     role: UserRole = UserRole.EMPLOYEE
-    password: str = Field(..., min_length=6, max_length=128)
+    password: NewPassword = Field(min_length=6, max_length=72)
     team_name: Optional[str] = None
     specialty: Optional[str] = None
     managed_department_id: Optional[int] = Field(default=None, gt=0)
@@ -232,6 +234,8 @@ class AssetRegistrationRequestOut(ORMModel):
 # --- Complaints & Workflow Schemas ---
 
 class ComplaintCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     contact_email: str = Field(max_length=180, pattern=r"^[^\s@]+@[^\s@]+$")
     contact_phone: str = Field(max_length=40, pattern=r"^[0-9+().#\- xX]*[0-9][0-9+().#\- xX]*$")
     category_id: int

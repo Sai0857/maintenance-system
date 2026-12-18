@@ -5,13 +5,14 @@ import { api } from "../api";
 import { printDocument } from "../printDocument";
 import { useBackAction } from "../workspaceBack";
 import type { Asset, AssetRegistrationRequest, Category, Employee } from "../types";
-import { formatRelativeTime } from "../utils";
+import { formatRelativeTime, isReportableAsset } from "../utils";
 import { QrScannerModal } from "./CameraCaptureModal";
 
 interface AssetsQrViewProps {
   currentUser: Employee;
   assets: Asset[];
   categories: Category[];
+  complaintCategories: Category[];
   refreshVersion: number;
   onAssetCreated: () => void;
   onReportForAsset: (asset: Asset) => void;
@@ -34,6 +35,7 @@ export function AssetsQrView({
   currentUser,
   assets,
   categories,
+  complaintCategories,
   refreshVersion,
   onAssetCreated,
   onReportForAsset,
@@ -197,8 +199,7 @@ export function AssetsQrView({
             QR-Tagged Equipment &amp; Location Registry
           </h2>
           <p className="text-xs text-slate-500">
-            Print QR labels to attach on HVAC, printers, switchboards &amp; safety exits for instant
-            one-scan reporting.
+            Scan a label to report an IT issue with the equipment and location already filled in.
           </p>
         </div>
           <button
@@ -375,13 +376,13 @@ export function AssetsQrView({
             key={asset.id}
             className="flex gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
           >
-            <div className="shrink-0 flex flex-col items-center gap-1.5">
+            <div className="w-28 shrink-0 flex flex-col items-center gap-1.5 wrap-anywhere text-center">
               <QrCanvasImage payload={asset.qr_payload} />
               <span className="font-mono text-[10px] font-bold text-slate-600">
                 {asset.asset_code}
               </span>
             </div>
-            <div className="flex flex-1 flex-col justify-between min-w-0">
+            <div className="flex flex-1 flex-col justify-between min-w-0 wrap-anywhere">
               <div>
                 <span className="inline-block rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
                   {asset.category?.name}
@@ -403,14 +404,14 @@ export function AssetsQrView({
               </div>
 
               <div className="mt-3 flex flex-wrap gap-2">
-                <button
+                {isReportableAsset(asset, complaintCategories) ? <button
                   type="button"
                   onClick={() => onReportForAsset(asset)}
                   className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
                 >
                   <Wrench className="h-3 w-3" />
                   Report Issue
-                </button>
+                </button> : <span className="self-center text-xs text-slate-500">IT reporting unavailable</span>}
                 <button
                   type="button"
                   onClick={() => {

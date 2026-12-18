@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import jsQR from "jsqr";
 import { Camera, QrCode, RefreshCw, Upload, X } from "lucide-react";
 import type { Asset } from "../types";
 import { useBackAction } from "../workspaceBack";
@@ -42,8 +41,10 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
-        setStreaming(true);
+        if (active) setStreaming(true);
       } catch {
+        if (!active) return;
+        streamRef.current?.getTracks().forEach((track) => track.stop());
         setError("Camera permission denied or no webcam detected. Choose a file from your device instead.");
       }
     }
@@ -171,6 +172,8 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    setManualCode("");
+    setCamStatus("Starting scanner…");
     let rafId = 0;
     let lastScan = -Infinity;
 
@@ -180,6 +183,8 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
         return;
       }
       try {
+        const { default: jsQR } = await import("jsqr");
+        if (cancelled) return;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: "environment" } },
           audio: false,
@@ -226,7 +231,9 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
         };
         rafId = requestAnimationFrame(tick);
       } catch {
-        if (!cancelled) setCamStatus("Camera access unavailable. Close the scanner to continue without it.");
+        if (cancelled) return;
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        setCamStatus("Scanner unavailable. Close the scanner to continue without it.");
       }
     }
 
@@ -289,7 +296,7 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
               type="text"
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
-              placeholder="Enter asset tag e.g. AST-HVAC-01"
+              placeholder="e.g. AST-PRN-03"
               aria-label="Asset tag"
               className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
             />

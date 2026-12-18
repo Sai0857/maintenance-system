@@ -27,7 +27,7 @@ import {
   User,
   Wrench,
 } from "lucide-react";
-import { api, getStoredToken, onExternalSessionChange, setStoredToken } from "./api";
+import { api, getStoredToken, onSessionEnded, setStoredToken } from "./api";
 import { ComplaintDetailModal } from "./components/ComplaintDetailModal";
 import { LoginView } from "./components/LoginView";
 import { ReportIssueView } from "./components/ReportIssueView";
@@ -55,7 +55,7 @@ import type {
 } from "./types";
 import {
   formatRelativeTime,
-  formatSlaRemaining,
+  complaintSla,
   isDepartmentJob,
   ROLE_META,
 } from "./utils";
@@ -71,36 +71,94 @@ type NavSection =
   | "profile"
   | "more";
 
+const PAGE_SIZE = 100;
+
+async function loadComplaints(limit: number) {
+  // Fetch one extra item to distinguish a full last page from more history.
+  const rows = new Map<number, ComplaintSummary>();
+  const token = getStoredToken();
+  for (let offset = 0; offset <= limit;) {
+    const size = Math.min(500, limit + 1 - offset);
+    const page = await api.listComplaints({ limit: size, offset });
+    if (getStoredToken() !== token) throw new Error("Session changed.");
+    for (const item of page) rows.set(item.id, item);
+    if (page.length < size) break;
+    offset += size;
+  }
+  return { items: Array.from(rows.values()).slice(0, limit), hasMore: rows.size > limit };
+}
+
+const statusGroups = {
+  awaiting: ["submitted", "under_verification"],
+  active: ["assigned", "accepted", "in_progress", "on_hold", "waiting_for_parts"],
+  completed: ["resolved", "employee_confirmation", "closed"],
+};
+
+function matchesStatus(c: ComplaintSummary, group: string, user: Employee) {
+  if (group === "available") return isDepartmentJob(c, user);
+  if (group === "active" || group === "awaiting" || group === "completed") {
+    return statusGroups[group].includes(c.status);
+  }
+  return !group || group.split(",").includes(c.status);
+}
+
 export default function App() {
   const [user, setUser] = useState<Employee | null>(null);
-  const [bootstrapping, setBootstrapping] = useState(true);
+  const [startup, setStartup] = useState<"checking" | "ready" | "unavailable">("checking");
 
-  useEffect(() => onExternalSessionChange(() => {
+  const signOut = () => {
+    setStoredToken(null);
     setUser(null);
-    setBootstrapping(false);
+    setStartup("ready");
+  };
+
+  useEffect(() => onSessionEnded(() => {
+    setUser(null);
+    setStartup("ready");
   }), []);
 
   useEffect(() => {
+    if (startup !== "checking") return;
     const token = getStoredToken();
     if (!token) {
-      setBootstrapping(false);
+      setStartup("ready");
       return;
     }
-    let active = true;
-    api.me()
+    let disposed = false;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    api.me(controller.signal)
       .then((me) => {
-        if (active && token === getStoredToken()) setUser(me);
+        if (token !== getStoredToken() || controller.signal.aborted) return;
+        setUser(me);
+        setStartup("ready");
       })
       .catch(() => {
-        if (active && token === getStoredToken()) setStoredToken(null);
+        if (token === getStoredToken() && !disposed) setStartup("unavailable");
       })
-      .finally(() => {
-        if (active) setBootstrapping(false);
-      });
-    return () => { active = false; };
-  }, []);
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [startup]);
 
-  if (bootstrapping) {
+  if (startup === "unavailable") {
+    return (
+      <main className="grid min-h-dvh place-items-center bg-slate-100 p-4">
+        <section role="alert" className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h1 className="text-lg font-bold text-slate-900">Couldn’t reconnect to ECMMS</h1>
+          <p className="mt-2 text-sm text-slate-600">Check your connection and retry to resume your session.</p>
+          <div className="mt-5 flex gap-3 text-sm font-semibold">
+            <button className="min-h-11 rounded-xl bg-blue-600 px-5 text-white" onClick={() => setStartup("checking")}>Retry</button>
+            <button className="min-h-11 rounded-xl border border-slate-200 px-5 text-slate-700" onClick={signOut}>Sign out</button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+  if (startup === "checking") {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-xs font-medium text-slate-500">
         Initializing ECMMS workspace...
@@ -113,10 +171,7 @@ export default function App() {
       setUser(loggedInUser);
     }} />;
   }
-  return <Workspace key={user.id} user={user} onLogout={() => {
-    setStoredToken(null);
-    setUser(null);
-  }} />;
+  return <Workspace key={user.id} user={user} onLogout={signOut} />;
 }
 
 function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void }) {
@@ -133,11 +188,18 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
   const [assets, setAssets] = useState<Asset[]>([]);
   const [technicians, setTechnicians] = useState<Employee[]>([]);
   const [complaints, setComplaints] = useState<ComplaintSummary[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [moreComplaints, setMoreComplaints] = useState(false);
+  const complaintLimit = useRef(PAGE_SIZE);
+  const [inbox, setInbox] = useState<{ items: NotificationItem[]; unread_count: number }>({
+    items: [], unread_count: 0,
+  });
+  const { items: notifications, unread_count: unreadCount } = inbox;
+  const inboxRevision = useRef(0);
   const [memberRequests, setMemberRequests] = useState<Employee[]>([]);
   const [memberRequestsError, setMemberRequestsError] = useState("");
   const [dismissedJobAlerts, setDismissedJobAlerts] = useState<number[]>([]);
+  const [checkingSla, setCheckingSla] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
 
   // Filters
@@ -172,10 +234,11 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
   const [pwdMsg, setPwdMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [pwdBusy, setPwdBusy] = useState(false);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
-  };
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const refreshMemberRequests = useCallback(async () => {
     const token = getStoredToken();
@@ -190,10 +253,11 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
     }
   }, []);
 
-  const loadWorkspaceData = useCallback((activeUser: Employee): Promise<void> => {
+  const loadWorkspaceData = useCallback((activeUser: Employee, limit = complaintLimit.current): Promise<void> => {
     const token = getStoredToken();
     if (!token) return Promise.resolve();
     const revision = ++workspaceRevision.current;
+    const inboxAtStart = inboxRevision.current;
     setRefreshing(true);
     setLoadError(null);
     const techniciansRequest = activeUser.role === "admin"
@@ -205,7 +269,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
       api.departments(),
       api.assets(),
       api.notifications(),
-      api.listComplaints(),
+      loadComplaints(limit),
       techniciansRequest,
     ]).then(([cats, complaintCats, depts, asts, notifRes, list, techs]) => {
       if (token !== getStoredToken() || revision !== workspaceRevision.current) return;
@@ -213,9 +277,10 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
       setComplaintCategories(complaintCats);
       setDepartments(depts);
       setAssets(asts);
-      setNotifications(notifRes.items);
-      setUnreadCount(notifRes.unread_count);
-      setComplaints(list);
+      if (inboxAtStart === inboxRevision.current) setInbox(notifRes);
+      complaintLimit.current = limit;
+      setComplaints(list.items);
+      setMoreComplaints(list.hasMore);
       if ("values" in techs) setTechnicians(techs.values);
       else setLoadError(techs.error instanceof Error ? techs.error.message : "Failed to refresh technicians.");
     }).catch((error: unknown) => {
@@ -255,16 +320,17 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
     const refreshUpdates = () => {
       if (document.visibilityState !== "visible" || polling || loadingToken.current) return;
       const revision = workspaceRevision.current;
+      const inboxAtStart = inboxRevision.current;
       polling = true;
       Promise.all([
-        api.listComplaints(),
+        loadComplaints(complaintLimit.current),
         api.notifications(),
         user.role === "admin" ? refreshMemberRequests() : Promise.resolve(),
       ]).then(([list, notifications]) => {
         if (!active || revision !== workspaceRevision.current) return;
-        setComplaints(list);
-        setNotifications(notifications.items);
-        setUnreadCount(notifications.unread_count);
+        setComplaints(list.items);
+        setMoreComplaints(list.hasMore);
+        if (inboxAtStart === inboxRevision.current) setInbox(notifications);
       }).catch(() => {
         // Keep the last successful response visible during a temporary connection failure.
       }).finally(() => { polling = false; });
@@ -291,53 +357,47 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
     };
   }, [notifPopoverOpen]);
 
+  const clearFilters = (status = "", overdue = false) => {
+    setStatusFilter(status);
+    setOverdueOnly(overdue);
+    setCategoryFilter(0);
+    setPriorityFilter("");
+    setSearchTerm("");
+  };
+
+  const openTickets = (status = "", overdue = false) => {
+    clearFilters(status, overdue);
+    setSection("tickets");
+  };
+
   const filteredComplaints = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
     return complaints.filter((c) => {
-      if (statusFilter) {
-        const allowed = statusFilter.split(",");
-        if (!allowed.includes(c.status)) return false;
-      }
+      if (!matchesStatus(c, statusFilter, user)) return false;
       if (categoryFilter && c.category?.id !== categoryFilter) return false;
       if (priorityFilter && c.priority !== priorityFilter) return false;
       if (overdueOnly && !c.is_overdue) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.trim().toLowerCase();
-        const hay = `${c.complaint_code} ${c.title} ${c.description} ${c.location_building} ${c.location_room} ${c.reporter?.full_name || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      if (!query) return true;
+      return [
+        c.complaint_code, c.title, c.description, c.location_building, c.location_floor,
+        c.location_room, c.location_workstation, c.reporter?.full_name, c.category?.name,
+        c.assigned_technician?.full_name, c.asset?.asset_code, c.asset?.name, c.asset?.serial_number,
+      ].some((value) => value?.toLowerCase().includes(query));
     });
-  }, [complaints, statusFilter, categoryFilter, priorityFilter, overdueOnly, searchTerm]);
+  }, [complaints, user, statusFilter, categoryFilter, priorityFilter, overdueOnly, searchTerm]);
 
   const stats = useMemo(() => {
-    const total = complaints.length;
-    const awaitingApproval = complaints.filter((c) =>
-      ["submitted", "under_verification"].includes(c.status)
-    ).length;
-    const inProgress = complaints.filter((c) =>
-      ["assigned", "accepted", "in_progress", "on_hold", "waiting_for_parts"].includes(c.status)
-    ).length;
-    const resolved = complaints.filter((c) =>
-      ["resolved", "employee_confirmation"].includes(c.status)
-    ).length;
-    const closed = complaints.filter((c) => c.status === "closed").length;
-    const rejected = complaints.filter((c) => c.status === "rejected").length;
-    const overdue = complaints.filter((c) => c.is_overdue).length;
-    const actionNeededForEmployee = complaints.filter((c) =>
-      c.status === "more_info_required"
-    ).length;
-
+    const count = (group: string) => complaints.filter((c) => matchesStatus(c, group, user)).length;
     return {
-      total,
-      awaitingApproval,
-      inProgress,
-      resolved,
-      closed,
-      rejected,
-      overdue,
-      actionNeededForEmployee,
+      total: complaints.length,
+      awaitingApproval: count("awaiting"),
+      inProgress: count("active"),
+      completed: count("completed"),
+      available: user.role === "technician" ? count("available") : 0,
+      overdue: complaints.filter((c) => c.is_overdue).length,
+      waiting: count("more_info_required"),
     };
-  }, [complaints]);
+  }, [complaints, user]);
 
   const roleMeta = ROLE_META[user.role];
   const canViewAnalytics = ["manager", "dept_head", "admin"].includes(user.role);
@@ -349,7 +409,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
   ) : undefined;
   const dismissJobAlert = (alert: NotificationItem) => {
     setDismissedJobAlerts((ids) => [...ids, alert.id]);
-    void api.markRead(alert.id).catch(() => undefined);
+    void markNotificationRead(alert);
   };
   const memberRequestBadge = user.role === "admin" && memberRequests.length > 0 && (
     <span aria-label={`${memberRequests.length} new member requests`}
@@ -358,15 +418,61 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
     </span>
   );
 
+  async function markNotificationRead(item: NotificationItem) {
+    if (item.is_read) return;
+    try {
+      const updated = await api.markRead(item.id);
+      inboxRevision.current++;
+      setInbox((current) => {
+        if (!current.items.some((n) => n.id === item.id && !n.is_read)) return current;
+        return {
+          items: current.items.map((n) => n.id === item.id ? updated : n),
+          unread_count: Math.max(0, current.unread_count - 1),
+        };
+      });
+    } catch {
+      setToast("Couldn’t mark the notification as read. Please try again.");
+    }
+  }
+
+  const openNotification = (item: NotificationItem) => {
+    setNotifPopoverOpen(false);
+    void markNotificationRead(item);
+    if (item.complaint_id) setSelectedComplaintId(item.complaint_id);
+    if (item.event_type === "asset_registration_requested") setSection("assets");
+    if (item.event_type === "account_registration_requested" || item.event_type === "password_reset_requested") {
+      setSection("admin");
+    }
+  };
+
+  const markAllRead = async () => {
+    setMarkingAll(true);
+    try {
+      await api.markAllRead();
+      inboxRevision.current++;
+      setInbox((current) => ({
+        items: current.items.map((item) => ({ ...item, is_read: true })),
+        unread_count: 0,
+      }));
+    } catch {
+      setToast("Couldn’t mark all notifications as read. Please try again.");
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
   const handleRunEscalation = async () => {
-    const res = await api.runEscalations();
-    await loadWorkspaceData(user);
-    if (res.newly_escalated_count > 0) {
-      showToast(
-        `Escalated ${res.newly_escalated_count} overdue complaint(s): ${res.escalated_complaint_codes.join(", ")}`
-      );
-    } else {
-      showToast("SLA check completed — no new overdue escalations.");
+    setCheckingSla(true);
+    try {
+      const res = await api.runEscalations();
+      await loadWorkspaceData(user);
+      setToast(res.newly_escalated_count
+        ? `Escalated ${res.newly_escalated_count} overdue complaint(s): ${res.escalated_complaint_codes.join(", ")}`
+        : "SLA check completed — no new overdue escalations.");
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Couldn’t check deadlines. Please try again.");
+    } finally {
+      setCheckingSla(false);
     }
   };
 
@@ -399,7 +505,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
             key={c.id}
             type="button"
             onClick={() => setSelectedComplaintId(c.id)}
-            className="w-full text-left rounded-2xl border border-slate-200 bg-white p-4 shadow-xs hover:border-blue-400 hover:shadow-sm transition-all"
+            className="w-full wrap-anywhere text-left rounded-2xl border border-slate-200 bg-white p-4 shadow-xs hover:border-blue-400 hover:shadow-sm transition-all"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -464,10 +570,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                   }`}
                 >
                   <Clock className="h-3 w-3" />
-                  {formatSlaRemaining(
-                    c.sla_resolve_due_at,
-                    ["resolved", "closed", "rejected"].includes(c.status)
-                  )}
+                  {complaintSla(c).text}
                 </span>
               </div>
             </div>
@@ -527,6 +630,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
             currentUser={user}
             assets={assets}
             categories={categories}
+            complaintCategories={complaintCategories}
             refreshVersion={assetRefresh}
             onAssetCreated={() => loadWorkspaceData(user)}
             onReportForAsset={(asset) => {
@@ -562,10 +666,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
             {unreadCount > 0 && (
               <button
                 type="button"
-                onClick={async () => {
-                  await api.markAllRead();
-                  await loadWorkspaceData(user);
-                }}
+                onClick={markAllRead} disabled={markingAll}
                 className="text-xs font-semibold text-blue-600"
               >
                 Mark all read
@@ -581,13 +682,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               <button
                 key={n.id}
                 type="button"
-                onClick={async () => {
-                  if (!n.is_read) await api.markRead(n.id);
-                  if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
-                  if (n.event_type === "asset_registration_requested") setSection("assets");
-                  if (n.event_type === "account_registration_requested" || n.event_type === "password_reset_requested") setSection("admin");
-                  await loadWorkspaceData(user);
-                }}
+                onClick={() => openNotification(n)}
                 className={`w-full text-left rounded-2xl border p-4 text-xs transition-colors ${
                   n.is_read
                     ? "border-slate-200 bg-white text-slate-600"
@@ -621,7 +716,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                 <p className="font-mono text-xs text-slate-500">{user.employee_id}</p>
               </div>
             </div>
-            <div className="space-y-2 border-t border-slate-100 pt-3 text-xs">
+            <div className="space-y-2 border-t border-slate-100 pt-3 text-xs [&>div]:gap-3 [&>div>span:last-child]:min-w-0 [&>div>span:last-child]:wrap-anywhere [&>div>span:last-child]:text-right">
               <div className="flex justify-between">
                 <span className="text-slate-500">Role</span>
                 <span className="font-semibold text-slate-900">{roleMeta.label}</span>
@@ -699,6 +794,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               type="password"
               required
               minLength={6}
+              maxLength={72}
               value={newPwd}
               onChange={(e) => setNewPwd(e.target.value)}
               placeholder="New password (min 6 characters)"
@@ -755,30 +851,28 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                   <button
                     type="button"
                     onClick={handleRunEscalation}
+                    disabled={checkingSla}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-white/20"
                   >
                     <ShieldAlert className="h-4 w-4 text-amber-300" />
-                    Check SLA Escalations
+                    {checkingSla ? "Checking deadlines…" : "Check SLA Escalations"}
                   </button>
                 )}
               </div>
             </div>
 
             {/* Action-Needed Callout for Employee */}
-            {user.role === "employee" && stats.actionNeededForEmployee > 0 && (
+            {user.role === "employee" && stats.waiting > 0 && (
               <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <span>
-                    You have <strong>{stats.actionNeededForEmployee}</strong> complaint updates to review.
+                    More details needed for <strong>{stats.waiting}</strong> {stats.waiting === 1 ? "complaint" : "complaints"}.
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setStatusFilter("more_info_required");
-                    setSection("tickets");
-                  }}
+                  onClick={() => openTickets("more_info_required")}
                   className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
                 >
                   Review Now
@@ -786,28 +880,34 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               </div>
             )}
 
+            {moreComplaints && (
+              <p className="text-xs font-medium text-slate-600">
+                Counts and filters cover the latest {complaints.length} complaints. Load older complaints below to include them.
+              </p>
+            )}
+
             {/* Role KPI Strip */}
             <div className="grid grid-cols-2 gap-3 @min-[36rem]:grid-cols-4">
               {user.role === "employee" ? (
                 <>
-                  <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
-                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification"); setSection("tickets"); }} />
-                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
-                  <StatCard label="Resolved / Closed" value={stats.resolved + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,employee_confirmation,closed"); setSection("tickets"); }} />
+                  <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => openTickets()} />
+                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => openTickets("awaiting")} />
+                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => openTickets("active")} />
+                  <StatCard label="Resolved / Closed" value={stats.completed} tone="slate" onClick={() => openTickets("completed")} />
                 </>
               ) : user.role === "technician" ? (
                 <>
-                  <StatCard label="Available in Your Department" value={complaints.filter((c) => isDepartmentJob(c, user)).length} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
-                  <StatCard label="Active Tasks" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress"); setSection("tickets"); }} />
-                  <StatCard label="Overdue SLA" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
-                  <StatCard label="Completed" value={stats.resolved + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,employee_confirmation,closed"); setSection("tickets"); }} />
+                  <StatCard label="Available in Your Department" value={stats.available} tone="blue" onClick={() => openTickets("available")} />
+                  <StatCard label="Active Tasks" value={stats.inProgress} tone="teal" onClick={() => openTickets("active")} />
+                  <StatCard label="Overdue SLA" value={stats.overdue} tone="rose" onClick={() => openTickets("", true)} />
+                  <StatCard label="Completed" value={stats.completed} tone="slate" onClick={() => openTickets("completed")} />
                 </>
               ) : (
                 <>
-                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification"); setSection("tickets"); }} />
-                  <StatCard label="Waiting for Details" value={complaints.filter((c) => c.status === "more_info_required").length} tone="blue" onClick={() => { setStatusFilter("more_info_required"); setSection("tickets"); }} />
-                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
-                  <StatCard label="SLA Overdue" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
+                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => openTickets("awaiting")} />
+                  <StatCard label="Waiting for Details" value={stats.waiting} tone="blue" onClick={() => openTickets("more_info_required")} />
+                  <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => openTickets("active")} />
+                  <StatCard label="SLA Overdue" value={stats.overdue} tone="rose" onClick={() => openTickets("", true)} />
                 </>
               )}
             </div>
@@ -823,7 +923,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search ID, issue, building or room..."
+                placeholder="Search ID, issue, asset or location"
                 aria-label="Search complaints"
                 className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
               />
@@ -836,14 +936,16 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value="">All Statuses</option>
-              <option value="submitted,under_verification">Awaiting Approval</option>
+              <option value="awaiting">Awaiting Approval</option>
+              {user.role === "technician" && <option value="available">Department Queue</option>}
               <option value="approved">Approved for Support</option>
               <option value="reopened">Disputed</option>
               <option value="more_info_required">Waiting for Details</option>
+              <option value="active">In Progress (incl. holds)</option>
               <option value="assigned,accepted,in_progress">Active Execution</option>
               <option value="on_hold,waiting_for_parts">On Hold / Waiting Parts</option>
               <option value="resolved,employee_confirmation">Resolved</option>
-              <option value="resolved,employee_confirmation,closed">Completed</option>
+              <option value="completed">Completed</option>
               <option value="not_resolved">Cannot Be Resolved</option>
               <option value="closed">Closed</option>
               <option value="rejected">Rejected</option>
@@ -888,13 +990,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
             {(statusFilter || categoryFilter || priorityFilter || overdueOnly || searchTerm) && (
               <button
                 type="button"
-                onClick={() => {
-                  setStatusFilter("");
-                  setCategoryFilter(0);
-                  setPriorityFilter("");
-                  setOverdueOnly(false);
-                  setSearchTerm("");
-                }}
+                onClick={() => clearFilters()}
                 className="text-xs font-semibold text-blue-600 hover:text-blue-700 px-2"
               >
                 Reset
@@ -904,18 +1000,34 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
         </div>
 
         <div className="flex items-center justify-between text-xs text-slate-500 px-1">
-          <span>
-            Showing <strong>{filteredComplaints.length}</strong> of {complaints.length} complaints
+          <span aria-live="polite">
+            Showing <strong>{filteredComplaints.length}</strong> of {complaints.length} {moreComplaints ? "loaded complaints" : "complaints"}
           </span>
           <button
             type="button"
-            onClick={() => loadWorkspaceData(user)}
-            className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-blue-600"
+            onClick={refreshList}
+            disabled={refreshing}
+            className="inline-flex min-h-11 items-center gap-1 font-medium text-slate-600 hover:text-blue-600"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             Refresh
           </button>
         </div>
+
+        {(moreComplaints || complaintLimit.current > PAGE_SIZE) && (
+          <div className="flex flex-wrap gap-2 text-xs font-semibold text-blue-700">
+            {moreComplaints && <button type="button" disabled={refreshing}
+              onClick={() => loadWorkspaceData(user, complaintLimit.current + PAGE_SIZE)}
+              className="min-h-11 rounded-xl border border-blue-200 bg-blue-50 px-3 disabled:opacity-50">
+              Load older complaints
+            </button>}
+            {complaintLimit.current > PAGE_SIZE && <button type="button" disabled={refreshing}
+              onClick={() => loadWorkspaceData(user, PAGE_SIZE)}
+              className="min-h-11 rounded-xl px-3 hover:bg-blue-50 disabled:opacity-50">
+              Latest {PAGE_SIZE} only
+            </button>}
+          </div>
+        )}
 
         {user.role === "technician" ? (
           <>
@@ -923,10 +1035,10 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               <h2 className="text-sm font-bold text-slate-900">Department Queue</h2>
               {renderComplaintsList(filteredComplaints.filter((c) => isDepartmentJob(c, user)))}
             </section>
-            <section className="space-y-2" aria-label="My jobs and reports">
+            {statusFilter !== "available" && <section className="space-y-2" aria-label="My jobs and reports">
               <h2 className="text-sm font-bold text-slate-900">My Jobs and Reports</h2>
               {renderComplaintsList(filteredComplaints.filter((c) => !isDepartmentJob(c, user)))}
-            </section>
+            </section>}
           </>
         ) : renderComplaintsList(filteredComplaints)}
       </div>
@@ -942,7 +1054,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
             : "workspace-shell flex h-dvh flex-col lg:h-auto lg:min-h-dvh lg:flex-row"
         }
       >
-      {jobAlert && (
+      {jobAlert && !selectedComplaintId && (
         <aside role="status" className="fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-40 ml-auto max-w-sm rounded-2xl border border-sky-300 bg-white p-4 shadow-xl lg:right-5">
           <div className="flex items-start gap-3">
             <Bell className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
@@ -984,7 +1096,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
               </div>
             </div>
 
-            <nav className="flex-1 space-y-1 p-3">
+            <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto p-3">
               {navItems
                 .filter((item) => item.show)
                 .map((item) => {
@@ -1119,10 +1231,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                       {unreadCount > 0 && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            await api.markAllRead();
-                            await loadWorkspaceData(user);
-                          }}
+                          onClick={markAllRead} disabled={markingAll}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600"
                         >
                           <CheckCheck className="h-3.5 w-3.5" />
@@ -1130,7 +1239,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                         </button>
                       )}
                     </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    <div className="max-h-[min(18rem,55dvh)] overflow-y-auto divide-y divide-slate-100">
                       {notifications.length === 0 ? (
                         <div className="p-6 text-center text-xs text-slate-400">
                           All caught up!
@@ -1140,14 +1249,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                           <button
                             key={n.id}
                             type="button"
-                            onClick={async () => {
-                              if (!n.is_read) await api.markRead(n.id);
-                              setNotifPopoverOpen(false);
-                              if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
-                              if (n.event_type === "asset_registration_requested") setSection("assets");
-                              if (n.event_type === "account_registration_requested" || n.event_type === "password_reset_requested") setSection("admin");
-                              await loadWorkspaceData(user);
-                            }}
+                            onClick={() => openNotification(n)}
                             className={`w-full text-left px-4 py-3 text-xs hover:bg-slate-50 ${
                               n.is_read ? "bg-white text-slate-600" : "bg-blue-50/50 text-slate-900"
                             }`}
@@ -1165,6 +1267,10 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
                         ))
                       )}
                     </div>
+                    <button type="button" onClick={() => setSection("alerts")}
+                      className="min-h-11 w-full border-t border-slate-100 text-xs font-semibold text-blue-700 hover:bg-blue-50">
+                      View notifications
+                    </button>
                   </div>
                 )}
               </div>
@@ -1257,6 +1363,7 @@ function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void })
         </div>
         {/* Complaint Detail & Action Modal */}
         <ComplaintDetailModal
+          key={selectedComplaintId}
           complaintId={selectedComplaintId}
           inMobilePreview={mobilePreview}
           currentUser={user}

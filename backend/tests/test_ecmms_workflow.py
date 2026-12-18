@@ -1,54 +1,11 @@
 from datetime import timedelta
 from io import BytesIO
-from pathlib import Path
-import sys
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-
-from app.config import settings
-from app.database import Base, get_db
-from app.main import app
 from app.models import Complaint, Department, Employee, utcnow
-from app.seed import seed_database
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
-
-    test_engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    Base.metadata.create_all(bind=test_engine)
-
-    db = TestingSession()
-    seed_database(db)
-    db.close()
-
-    def override_get_db():
-        session = TestingSession()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as tc:
-        yield tc, TestingSession
-    app.dependency_overrides.clear()
 
 
 def _login(tc: TestClient, employee_id: str, password: str = "Pass@123") -> dict:
@@ -65,7 +22,7 @@ def _make_png_bytes(color=(37, 99, 235)) -> bytes:
 
 
 def test_rbac_and_employee_isolation(client):
-    tc, _ = client
+    tc = client
     emp1 = _login(tc, "EMP-1001")
     emp2 = _login(tc, "EMP-1002")
     tech1 = _login(tc, "TECH-3001")
@@ -108,8 +65,8 @@ def test_rbac_and_employee_isolation(client):
     )
 
 
-def test_legacy_non_it_manager_cannot_sign_in_or_reuse_a_session(client):
-    tc, session_factory = client
+def test_legacy_non_it_manager_cannot_sign_in_or_reuse_a_session(client, session_factory):
+    tc = client
     previous_session = _login(tc, "MGR-2002")
     with session_factory() as db:
         manager = db.query(Employee).filter_by(employee_id="MGR-2002").one()
@@ -124,7 +81,7 @@ def test_legacy_non_it_manager_cannot_sign_in_or_reuse_a_session(client):
 
 
 def test_new_it_categories_route_to_manager(client):
-    tc, _ = client
+    tc = client
     reporter = _login(tc, "EMP-1001")
     manager = _login(tc, "MGR-2002")
     technician = _login(tc, "TECH-3002")
@@ -166,8 +123,8 @@ def test_new_it_categories_route_to_manager(client):
         assert tc.post(f"{url}/claim", headers=technician).status_code == 409
 
 
-def test_full_end_to_end_complaint_workflow(client):
-    tc, _ = client
+def test_full_end_to_end_complaint_workflow(client, session_factory):
+    tc = client
     emp = _login(tc, "EMP-1001")
     mgr = _login(tc, "MGR-2002")
     admin = _login(tc, "ADM-0001")
@@ -218,10 +175,10 @@ def test_full_end_to_end_complaint_workflow(client):
         "location_workstation": "WS-310",
         "asset_id": asset["id"],
     }
-    for field in ("contact_email", "contact_phone"):
+    for field in ("contact_email", "contact_phone", "title", "location_building", "location_floor", "location_room"):
         missing_contact = submission.copy()
         del missing_contact[field]
-        for payload in (missing_contact, {**submission, field: " "}):
+        for payload in (missing_contact, {**submission, field: "     "}):
             invalid = tc.post("/api/complaints", json=payload, headers=emp)
             assert invalid.status_code == 422
             assert any(error["loc"] == ["body", field] for error in invalid.json()["detail"])
@@ -379,6 +336,12 @@ def test_full_end_to_end_complaint_workflow(client):
     for recipient in (other_reporter, mgr, admin, tech):
         assert tc.post(f"/api/complaints/{cid}/confirm",
                        json={"confirmed": False, "comments": "Still jams."}, headers=recipient).status_code == 403
+    # A dispute goes back to support, without a second approval deadline.
+    with session_factory() as db:
+        ticket = db.get(Complaint, cid)
+        ticket.sla_verify_due_at = utcnow() - timedelta(hours=1)
+        ticket.sla_resolve_due_at = utcnow() + timedelta(hours=1)
+        db.commit()
     reopen = tc.post(
         f"/api/complaints/{cid}/confirm",
         json={"confirmed": False, "comments": "The printer still jams on duplex jobs."},
@@ -386,6 +349,7 @@ def test_full_end_to_end_complaint_workflow(client):
     )
     assert reopen.status_code == 200
     assert reopen.json()["status"] == "reopened"
+    assert not reopen.json()["is_overdue"]
     assert reopen.json()["reopened_count"] == 1
     assert reopen.json()["assigned_technician"]["employee_id"] == "TECH-3002"
     reopened_analytics = tc.get("/api/analytics/overview", params=report_scope, headers=admin).json()
@@ -430,7 +394,7 @@ def test_full_end_to_end_complaint_workflow(client):
 
 
 def test_qr_registration_requests_and_permissions(client):
-    tc, _ = client
+    tc = client
     employee = _login(tc, "EMP-1001")
     manager = _login(tc, "MGR-2002")
     technician = _login(tc, "TECH-3001")
@@ -468,14 +432,14 @@ def test_qr_registration_requests_and_permissions(client):
     assert tc.get("/api/admin/asset-requests", headers=admin).json() == []
 
 
-def test_escalation_analytics_export_and_admin(client):
-    tc, SessionMaker = client
+def test_escalation_analytics_export_and_admin(client, session_factory):
+    tc = client
     mgr = _login(tc, "MGR-2002")
     head = _login(tc, "HEAD-4001")
     admin = _login(tc, "ADM-0001")
 
     # Force ECM-2026-0006 past SLA deadline and trigger escalation sweep
-    db = SessionMaker()
+    db = session_factory()
     c6 = db.query(Complaint).filter(Complaint.complaint_code == "ECM-2026-0006").first()
     c6.sla_verify_due_at = utcnow() - timedelta(hours=2)
     c6.sla_resolve_due_at = utcnow() - timedelta(hours=1)
