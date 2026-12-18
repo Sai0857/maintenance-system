@@ -4,7 +4,7 @@ export function isDepartmentJob(complaint: ComplaintSummary, user: Employee): bo
   return user.role === "technician"
     && !complaint.assigned_technician
     && complaint.target_department?.id === user.department_id
-    && ["submitted", "under_verification", "approved", "reopened"].includes(complaint.status);
+    && ["approved", "reopened"].includes(complaint.status);
 }
 
 export const ROLE_META: Record<
@@ -48,7 +48,7 @@ export const STATUS_META: Record<
   { label: string; badgeClass: string; dotClass: string }
 > = {
   submitted: {
-    label: "Submitted",
+    label: "Awaiting Approval",
     badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
     dotClass: "bg-blue-500",
   },
@@ -58,7 +58,7 @@ export const STATUS_META: Record<
     dotClass: "bg-indigo-500",
   },
   approved: {
-    label: "Ready for Support",
+    label: "Approved for Support",
     badgeClass: "bg-cyan-50 text-cyan-800 border-cyan-200",
     dotClass: "bg-cyan-500",
   },
@@ -98,7 +98,7 @@ export const STATUS_META: Record<
     dotClass: "bg-amber-600",
   },
   resolved: {
-    label: "Resolved · Confirm",
+    label: "Resolved",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     dotClass: "bg-emerald-500",
   },
@@ -118,7 +118,7 @@ export const STATUS_META: Record<
     dotClass: "bg-slate-500",
   },
   reopened: {
-    label: "Reopened",
+    label: "Disputed",
     badgeClass: "bg-red-50 text-red-700 border-red-200",
     dotClass: "bg-red-500",
   },

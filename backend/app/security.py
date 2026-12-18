@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import Employee
+from app.models import Employee, UserRole
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -74,6 +74,8 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found or inactive.",
         )
+    if user.role == UserRole.MANAGER.value and not user.is_it_manager:
+        raise HTTPException(status_code=403, detail="Manager access is limited to the IT department.")
     return user
 
 

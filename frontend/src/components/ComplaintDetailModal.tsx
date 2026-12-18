@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -12,7 +12,6 @@ import {
   Package,
   PauseCircle,
   QrCode,
-  RefreshCw,
   Send,
   ShieldAlert,
   Star,
@@ -23,10 +22,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
+import { useBackAction } from "../workspaceBack";
 import type {
   ComplaintDetail,
+  ComplaintPhoto,
   Employee,
   PhotoType,
+  Priority,
 } from "../types";
 import {
   compressImageFile,
@@ -34,6 +36,7 @@ import {
   formatRelativeTime,
   formatSlaRemaining,
   isDepartmentJob,
+  PRIORITY_META,
   STATUS_META,
 } from "../utils";
 import { CameraCaptureModal } from "./CameraCaptureModal";
@@ -46,6 +49,39 @@ interface ComplaintDetailModalProps {
   technicians: Employee[];
   onClose: () => void;
   onUpdated: () => void;
+}
+
+function useProtectedPhotoSources(photos: ComplaintPhoto[] | undefined) {
+  const [sources, setSources] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    setSources({});
+    if (!photos?.length) return;
+    const request = new AbortController();
+    const urls: string[] = [];
+    for (const photo of photos) {
+      api.complaintPhoto(photo.file_name, request.signal).then((blob) => {
+        if (request.signal.aborted) return;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        setSources((current) => ({ ...current, [photo.file_name]: url }));
+      }).catch(() => {
+        if (!request.signal.aborted) setSources((current) => ({ ...current, [photo.file_name]: null }));
+      });
+    }
+    return () => {
+      request.abort();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [photos]);
+  return sources;
+}
+
+function PhotoImage({ source, alt, className }: { source?: string | null; alt: string; className: string }) {
+  return source ? <img src={source} alt={alt} className={className} /> : (
+    <div className={`${className} grid place-items-center px-3 text-center text-xs text-slate-600`}>
+      {source === null ? "Photo unavailable" : "Loading photo…"}
+    </div>
+  );
 }
 
 export function ComplaintDetailModal({
@@ -61,21 +97,28 @@ export function ComplaintDetailModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"workflow" | "photos" | "history">("workflow");
+  const [previewPhoto, setPreviewPhoto] = useState<ComplaintPhoto | null>(null);
+  const photoDialog = useRef<HTMLDialogElement>(null);
+  const photoSources = useProtectedPhotoSources(
+    activeTab === "photos" && complaint?.id === complaintId ? complaint?.photos : undefined
+  );
+
+  useEffect(() => {
+    if (previewPhoto && photoDialog.current && !photoDialog.current.open) photoDialog.current.showModal();
+  }, [previewPhoto]);
 
   // Manager controls
   const [mgrNote, setMgrNote] = useState("");
+  const [priorityDraft, setPriorityDraft] = useState<Priority | null>(null);
   const [rejectMode, setRejectMode] = useState(false);
   const [infoMode, setInfoMode] = useState(false);
   const [selectedTechPk, setSelectedTechPk] = useState<number>(0);
   const [assignNotes, setAssignNotes] = useState("");
 
-  // Employee Info Reply / Confirm / Reopen / Rating
+  // Reporter details and resolution dispute
   const [infoReply, setInfoReply] = useState("");
-  const [confirmMode, setConfirmMode] = useState<"none" | "confirm" | "reopen">("none");
-  const [confirmComment, setConfirmComment] = useState("");
-  const [rating, setRating] = useState(5);
-  const [timelinessRating, setTimelinessRating] = useState(5);
-  const [qualityRating, setQualityRating] = useState(5);
+  const [disputeOpen, setDisputeOpen] = useState(false);
+  const [disputeReason, setDisputeReason] = useState("");
 
   // Technician Workbench
   const [techNote, setTechNote] = useState("");
@@ -113,10 +156,14 @@ export function ComplaintDetailModal({
   };
 
   useEffect(() => {
+    setPreviewPhoto(null);
     if (complaintId !== null) {
       setRejectMode(false);
       setInfoMode(false);
-      setConfirmMode("none");
+      setDisputeOpen(false);
+      setDisputeReason("");
+      setMgrNote("");
+      setPriorityDraft(null);
       setUnableToResolve(false);
       setUnableRemarks("");
       loadDetail(complaintId);
@@ -125,14 +172,14 @@ export function ComplaintDetailModal({
     }
   }, [complaintId]);
 
-  useEffect(() => {
-    if (complaintId === null) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [complaintId, onClose]);
+  useBackAction(complaintId !== null, () => {
+    if (busy) return;
+    if (rejectMode) setRejectMode(false);
+    else if (infoMode) setInfoMode(false);
+    else if (disputeOpen) setDisputeOpen(false);
+    else if (unableToResolve) setUnableToResolve(false);
+    else onClose();
+  }, 20);
 
   if (complaintId === null) return null;
 
@@ -166,6 +213,13 @@ export function ComplaintDetailModal({
   const isAdmin = currentUser.role === "admin";
   const readOnly = currentUser.role === "manager";
   const isReporter = !readOnly && (complaint?.reporter?.id === currentUser.id || isAdmin);
+  const canApprove = readOnly && currentUser.department?.code === "IT"
+    && currentUser.department_id === complaint?.target_department?.id;
+  const canChangePriority = complaint && canApprove && [
+    "submitted", "under_verification", "more_info_required", "approved", "assigned",
+    "accepted", "in_progress", "on_hold", "waiting_for_parts", "reopened",
+  ].includes(complaint.status);
+  const selectedPriority = priorityDraft ?? complaint?.priority;
   const wasReturned = complaint?.status === "not_resolved";
   const isAssignedTech =
     (currentUser.role === "technician" && complaint?.assigned_technician?.id === currentUser.id) ||
@@ -173,13 +227,13 @@ export function ComplaintDetailModal({
 
   const canVerify =
     complaint &&
-    isAdmin &&
-    ["submitted", "under_verification", "more_info_required", "reopened"].includes(complaint.status);
+    (isAdmin || canApprove) &&
+    ["submitted", "under_verification", "more_info_required"].includes(complaint.status);
 
   const canAssign =
     complaint &&
     isAdmin &&
-    ["submitted", "under_verification", "approved", "assigned", "accepted", "on_hold", "waiting_for_parts", "reopened"].includes(
+    ["approved", "assigned", "accepted", "on_hold", "waiting_for_parts", "reopened"].includes(
       complaint.status
     );
 
@@ -190,10 +244,10 @@ export function ComplaintDetailModal({
       complaint.status
     );
 
-  const canEmployeeConfirm =
+  const canDispute =
     complaint &&
-    isReporter &&
-    ["resolved", "employee_confirmation", "not_resolved"].includes(complaint.status);
+    complaint.reporter?.id === currentUser.id &&
+    ["resolved", "employee_confirmation"].includes(complaint.status);
 
   const beforePhotos = complaint?.photos.filter((p) => p.photo_type === "before") || [];
   const afterPhotos = complaint?.photos.filter((p) => p.photo_type === "after") || [];
@@ -486,158 +540,51 @@ export function ComplaintDetailModal({
                       </div>
                     )}
 
-                    {/* EMPLOYEE ACTION: Confirm Closure or Reopen */}
-                    {canEmployeeConfirm && (
-                      <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 text-sm font-bold text-emerald-950">
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                            {wasReturned ? "Complaint Returned to You" : "Work Marked Resolved"}
-                          </div>
-                        </div>
-                        <p className="text-xs text-emerald-900">
-                          {wasReturned
-                            ? "Review the technician’s remarks. Reopen with additional details if you want the department to try again."
-                            : "Confirm the repair or reopen with remarks if the issue persists."}
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          {!wasReturned && <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmMode(confirmMode === "confirm" ? "none" : "confirm")
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    {canDispute && (
+                      <section className="space-y-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
+                        <h3 className="text-sm font-bold text-emerald-950">Resolved</h3>
+                        <p className="text-xs text-emerald-900">If the issue persists, raise a dispute to send it back to technical support.</p>
+                        <button
+                          type="button"
+                          onClick={() => setDisputeOpen(!disputeOpen)}
+                          aria-expanded={disputeOpen}
+                          className="min-h-11 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-800"
+                        >
+                          {disputeOpen ? "Cancel Dispute" : "Raise Dispute"}
+                        </button>
+                        {disputeOpen && (
+                          <form
+                            className="space-y-2"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              runAction(async () => {
+                                const detail = await api.raiseDispute(complaint.id, disputeReason.trim());
+                                setDisputeOpen(false);
+                                setDisputeReason("");
+                                return detail;
+                              });
+                            }}
                           >
-                            <CheckCircle2 className="h-4 w-4" />
-                            Confirm Resolved &amp; Rate Service
-                          </button>}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmMode(confirmMode === "reopen" ? "none" : "reopen")
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
-                          >
-                            <RefreshCw className="h-4 w-4" />
-                            Issue Persists · Reopen
-                          </button>
-                        </div>
-
-                        {!wasReturned && confirmMode === "confirm" && (
-                          <div className="mt-2 rounded-xl border border-emerald-200 bg-white p-3.5 space-y-3">
-                            <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Overall Service Rating
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                {[1, 2, 3, 4, 5].map((s) => (
-                                  <button
-                                    key={s}
-                                    type="button"
-                                    onClick={() => setRating(s)}
-                                    className="p-0.5"
-                                  >
-                                    <Star
-                                      className={`h-6 w-6 ${
-                                        s <= rating
-                                          ? "fill-amber-400 text-amber-500"
-                                          : "text-slate-300"
-                                      }`}
-                                    />
-                                  </button>
-                                ))}
-                                <span className="ml-2 text-xs font-semibold text-slate-600">
-                                  {rating} / 5
-                                </span>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3 text-xs">
-                              <div>
-                                <label className="block font-medium text-slate-600 mb-1">
-                                  Timeliness ({timelinessRating}/5)
-                                </label>
-                                <input
-                                  type="range"
-                                  min={1}
-                                  max={5}
-                                  value={timelinessRating}
-                                  onChange={(e) => setTimelinessRating(Number(e.target.value))}
-                                  className="w-full accent-emerald-600"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-medium text-slate-600 mb-1">
-                                  Repair Quality ({qualityRating}/5)
-                                </label>
-                                <input
-                                  type="range"
-                                  min={1}
-                                  max={5}
-                                  value={qualityRating}
-                                  onChange={(e) => setQualityRating(Number(e.target.value))}
-                                  className="w-full accent-emerald-600"
-                                />
-                              </div>
-                            </div>
+                            <label htmlFor="dispute-reason" className="block text-xs font-semibold text-slate-700">Dispute reason</label>
                             <textarea
-                              rows={2}
-                              value={confirmComment}
-                              onChange={(e) => setConfirmComment(e.target.value)}
-                              placeholder="Optional feedback about the repair experience..."
-                              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                              id="dispute-reason"
+                              rows={3}
+                              maxLength={2000}
+                              value={disputeReason}
+                              onChange={(event) => setDisputeReason(event.target.value)}
+                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                              placeholder="Explain what is still unresolved."
                             />
                             <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                runAction(() =>
-                                  api.confirmResolution(complaint.id, {
-                                    confirmed: true,
-                                    comments: confirmComment.trim() || "Confirmed resolved.",
-                                    rating,
-                                    timeliness_rating: timelinessRating,
-                                    quality_rating: qualityRating,
-                                    feedback_comments: confirmComment.trim() || undefined,
-                                  })
-                                )
-                              }
-                              className="w-full rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              type="submit"
+                              disabled={busy || disputeReason.trim().length < 5}
+                              className="min-h-11 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
                             >
-                              Submit Feedback &amp; Close Ticket
+                              Submit Dispute
                             </button>
-                          </div>
+                          </form>
                         )}
-
-                        {confirmMode === "reopen" && (
-                          <div className="mt-2 rounded-xl border border-rose-200 bg-white p-3.5 space-y-2.5">
-                            <label className="block text-xs font-semibold text-rose-800">
-                              Reason for Reopening (mandatory)
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={confirmComment}
-                              onChange={(e) => setConfirmComment(e.target.value)}
-                              placeholder="Explain what is still not fixed..."
-                              className="w-full rounded-xl border border-rose-200 px-3 py-2 text-xs focus:border-rose-500 focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              disabled={busy || confirmComment.trim().length < 5}
-                              onClick={() =>
-                                runAction(() =>
-                                  api.confirmResolution(complaint.id, {
-                                    confirmed: false,
-                                    comments: confirmComment.trim(),
-                                  })
-                                )
-                              }
-                              className="w-full rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              Reopen Complaint &amp; Notify Team
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                      </section>
                     )}
 
                     {isDepartmentJob(complaint, currentUser) && (
@@ -653,6 +600,38 @@ export function ComplaintDetailModal({
                           Accept Job
                         </button>
                       </section>
+                    )}
+                    {canChangePriority && (
+                      <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-indigo-200 bg-white p-4">
+                        <label className="grid min-w-32 flex-1 gap-1 text-xs font-semibold text-slate-700">
+                          Complaint priority
+                          <select
+                            value={selectedPriority}
+                            disabled={busy}
+                            onChange={(event) => setPriorityDraft(event.target.value as Priority)}
+                            className="min-h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+                          >
+                            {Object.entries(PRIORITY_META).map(([value, info]) => (
+                              <option key={value} value={value}>{info.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          disabled={busy || !priorityDraft || priorityDraft === complaint.priority}
+                          onClick={() => {
+                            if (!priorityDraft) return;
+                            runAction(async () => {
+                              const updated = await api.updateComplaintPriority(complaint.id, priorityDraft);
+                              setPriorityDraft(null);
+                              return updated;
+                            });
+                          }}
+                          className="min-h-11 rounded-xl border border-indigo-300 px-4 py-2 text-xs font-bold text-indigo-800 disabled:opacity-50"
+                        >
+                          Save Priority
+                        </button>
+                      </div>
                     )}
                     {canVerify && (
                       <div className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs space-y-3">
@@ -675,6 +654,24 @@ export function ComplaintDetailModal({
                         />
 
                         <div className="flex flex-wrap gap-2">
+                          {canApprove && !infoMode && !rejectMode && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => runAction(async () => {
+                                const updated = await api.verifyComplaint(complaint.id, {
+                                  action: "approve",
+                                  priority: priorityDraft ?? undefined,
+                                  comments: mgrNote.trim() || undefined,
+                                });
+                                setPriorityDraft(null);
+                                return updated;
+                              })}
+                              className="min-h-11 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+                            >
+                              Approve &amp; Send to Technicians
+                            </button>
+                          )}
                           {!infoMode ? (
                             <button
                               type="button"
@@ -992,7 +989,7 @@ export function ComplaintDetailModal({
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
-                                Mark Resolved for Confirmation
+                                Mark Resolved
                               </button>
                             </div>
                           </div>
@@ -1096,8 +1093,8 @@ export function ComplaintDetailModal({
                             <span className="inline-block rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700">
                               Before (Reported)
                             </span>
-                            <img
-                              src={beforePhotos[0].url}
+                            <PhotoImage
+                              source={photoSources[beforePhotos[0].file_name]}
                               alt="Before"
                               className="aspect-video w-full rounded-xl border border-slate-200 object-cover bg-slate-100"
                             />
@@ -1106,8 +1103,8 @@ export function ComplaintDetailModal({
                             <span className="inline-block rounded-md bg-teal-100 px-2 py-0.5 text-[10px] font-bold uppercase text-teal-700">
                               After (Completed)
                             </span>
-                            <img
-                              src={afterPhotos[0].url}
+                            <PhotoImage
+                              source={photoSources[afterPhotos[0].file_name]}
                               alt="After"
                               className="aspect-video w-full rounded-xl border border-slate-200 object-cover bg-slate-100"
                             />
@@ -1171,13 +1168,19 @@ export function ComplaintDetailModal({
                             key={photo.id}
                             className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
                           >
-                            <a href={photo.url} target="_blank" rel="noreferrer">
-                              <img
-                                src={photo.url}
+                            <button
+                              type="button"
+                              aria-label={`Enlarge ${photo.caption || photo.original_name}`}
+                              disabled={!photoSources[photo.file_name]}
+                              onClick={() => setPreviewPhoto(photo)}
+                              className="block w-full enabled:cursor-zoom-in"
+                            >
+                              <PhotoImage
+                                source={photoSources[photo.file_name]}
                                 alt={photo.caption || photo.original_name}
                                 className="aspect-video w-full object-cover bg-slate-100"
                               />
-                            </a>
+                            </button>
                             <div className="p-3 text-xs flex items-center justify-between gap-2">
                               <div className="min-w-0">
                                 <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
@@ -1247,6 +1250,27 @@ export function ComplaintDetailModal({
         onClose={() => setCameraOpen(false)}
         onCapture={(file) => handlePhotoUpload(file, uploadPhotoType)}
       />
+      {previewPhoto && (
+        <dialog
+          ref={photoDialog}
+          aria-label="Complaint photo"
+          onClose={() => setPreviewPhoto(null)}
+          className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-4xl overflow-auto rounded-xl bg-white p-3 backdrop:bg-slate-950/70"
+        >
+          <button
+            type="button"
+            onClick={() => photoDialog.current?.close()}
+            className="mb-2 min-h-11 rounded-lg border border-slate-200 px-3 text-sm font-semibold"
+          >
+            Close photo
+          </button>
+          <PhotoImage
+            source={photoSources[previewPhoto.file_name]}
+            alt={previewPhoto.caption || previewPhoto.original_name}
+            className="max-h-[74dvh] w-full object-contain"
+          />
+        </dialog>
+      )}
     </div>
   );
 }

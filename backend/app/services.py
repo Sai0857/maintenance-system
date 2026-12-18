@@ -1,7 +1,7 @@
+import re
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -10,7 +10,6 @@ from app.models import (
     ComplaintComment,
     ComplaintStatus,
     Employee,
-    Manager,
     Notification,
     Priority,
     SlaRule,
@@ -25,6 +24,19 @@ from app.schemas import (
     ComplaintSummary,
     TriageSuggestionResponse,
 )
+
+PASSWORD_RESET_EVENT = "password_reset_requested"
+PASSWORD_RESET_PREFIX = "Employee "
+PASSWORD_RESET_SUFFIX = " requested a password reset. Verify their identity before resetting it."
+
+
+def complete_password_reset_requests(db: Session, employee_id: str) -> None:
+    db.query(Notification).filter_by(
+        event_type=PASSWORD_RESET_EVENT,
+        message=f"{PASSWORD_RESET_PREFIX}{employee_id}{PASSWORD_RESET_SUFFIX}",
+    ).filter(Notification.delivery_status != "resolved").update({
+        "delivery_status": "resolved", "is_read": True, "read_at": utcnow(),
+    })
 
 TERMINAL_OR_PAUSED_SLA_STATUSES = {
     ComplaintStatus.REJECTED.value,
@@ -167,24 +179,17 @@ def notify_users(
 
 
 def find_managers_for_department(db: Session, department_id: int) -> list[int]:
-    mgr_pks = [
+    return [
         row[0]
-        for row in db.query(Manager.employee_pk)
-        .join(Employee, Employee.id == Manager.employee_pk)
+        for row in db.query(Employee.id)
         .filter(
             Employee.is_active.is_(True),
-            (Manager.managed_department_id == department_id) | (Manager.managed_department_id.is_(None)),
+            Employee.role == UserRole.MANAGER.value,
+            Employee.department_id == department_id,
+            Employee.department.has(code="IT", is_active=True),
         )
         .all()
     ]
-    if not mgr_pks:
-        mgr_pks = [
-            row[0]
-            for row in db.query(Employee.id)
-            .filter(Employee.role == UserRole.MANAGER.value, Employee.is_active.is_(True))
-            .all()
-        ]
-    return mgr_pks
 
 
 def find_escalation_recipients(db: Session, complaint: Complaint) -> list[int]:
@@ -272,31 +277,14 @@ def serialize_complaint_detail(
 
 
 CATEGORY_KEYWORD_MAP = {
-    "it_computer": [
-        "laptop", "desktop", "pc", "keyboard", "mouse", "monitor", "printer", "wifi",
-        "wi-fi", "internet", "network", "vpn", "software", "login", "password", "projector",
-        "hdmi", "scanner", "slow computer", "blue screen", "email",
-    ],
-    "electrical": [
-        "power", "switchboard", "socket", "outlet", "light", "bulb", "tube", "fan",
-        "spark", "short circuit", "breaker", "ups", "voltage", "wire", "wiring", "shock",
-        "blackout", "fuse", "flicker",
-    ],
-    "facilities_maintenance": [
-        "ac", "air conditioning", "air-conditioning", "hvac", "cooling", "water leak",
-        "leakage", "plumbing", "pipe", "tap", "door", "window", "hinge", "lock",
-        "chair", "desk", "furniture", "ceiling", "tile", "elevator", "lift",
-    ],
-    "housekeeping": [
-        "clean", "cleaning", "washroom", "restroom", "toilet", "garbage", "trash", "bin",
-        "drinking water", "dispenser", "pest", "cockroach", "rodent", "mop", "spill",
-        "sanitize", "odor", "smell",
-    ],
-    "safety": [
-        "safety", "fire", "smoke", "extinguisher", "emergency exit", "blocked exit",
-        "hazard", "slippery", "wet floor", "exposed wire", "gas", "chemical", "injury",
-        "first aid", "alarm", "unsafe", "railing", "glass broken",
-    ],
+    "it_sap_erp": ["sap", "erp", "s/4hana", "sap gui", "transaction code", "t-code"],
+    "it_cisco_phone": ["ip phone", "cisco phone", "desk phone", "voip", "call quality", "dial tone"],
+    "it_barcode_printer": ["barcode", "barcode printer", "label printer", "zebra", "thermal ribbon"],
+    "it_laser_printer": ["laser", "laserjet", "printer", "printers", "toner", "paper jam", "duplex"],
+    "it_server": ["server", "servers", "virtual machine", "hypervisor", "hosted service"],
+    "it_network": ["wifi", "wi-fi", "network", "internet", "vpn", "ethernet", "router", "access point"],
+    "it_laptop_desktop": ["laptop", "desktop", "computer", "keyboard", "mouse", "monitor", "blue screen", "workstation"],
+    "it_software": ["software", "application", "app", "installer", "installation", "licensing", "update error"],
 }
 
 CRITICAL_KEYWORDS = [
@@ -311,13 +299,17 @@ HIGH_KEYWORDS = [
 
 def suggest_triage(db: Session, title: str, description: str) -> TriageSuggestionResponse:
     text = f"{title} {description}".lower().strip()
-    categories = db.query(Category).filter(Category.is_active.is_(True)).all()
+    categories = db.query(Category).filter(
+        Category.is_active.is_(True), Category.slug.in_(CATEGORY_KEYWORD_MAP)
+    ).all()
     by_slug = {c.slug: c for c in categories}
 
     best_slug = None
     best_hits = 0
     for slug, keywords in CATEGORY_KEYWORD_MAP.items():
-        hits = sum(1 for kw in keywords if kw in text)
+        if slug not in by_slug:
+            continue
+        hits = sum(1 for keyword in keywords if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", text))
         if hits > best_hits:
             best_hits = hits
             best_slug = slug

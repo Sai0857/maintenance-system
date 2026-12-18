@@ -105,6 +105,11 @@ class TokenResponse(BaseModel):
     user: EmployeeSummary
 
 
+class PasswordResetRequestOut(BaseModel):
+    employee: EmployeeSummary
+    requested_at: datetime
+
+
 class EmployeeCreate(BaseModel):
     employee_id: str = Field(..., min_length=2, max_length=40)
     full_name: str = Field(..., min_length=2, max_length=140)
@@ -116,7 +121,7 @@ class EmployeeCreate(BaseModel):
     password: str = Field(..., min_length=6, max_length=128)
     team_name: Optional[str] = None
     specialty: Optional[str] = None
-    managed_department_id: Optional[int] = None
+    managed_department_id: Optional[int] = Field(default=None, gt=0)
     escalation_level: int = 1
 
 
@@ -125,6 +130,7 @@ class EmployeeUpdate(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     department_id: Optional[int] = None
+    managed_department_id: Optional[int] = Field(default=None, gt=0)
     designation: Optional[str] = None
     role: Optional[UserRole] = None
     is_active: Optional[bool] = None
@@ -230,7 +236,7 @@ class ComplaintCreate(BaseModel):
     contact_phone: str = Field(max_length=40, pattern=r"^[0-9+().#\- xX]*[0-9][0-9+().#\- xX]*$")
     category_id: int
     title: str = Field(..., min_length=4, max_length=200)
-    description: str = Field(..., min_length=8, max_length=4000)
+    description: str = Field(default="", max_length=4000)
     priority: Priority = Priority.MEDIUM
     location_building: str = Field(..., min_length=1, max_length=100)
     location_floor: str = Field(..., min_length=1, max_length=60)
@@ -366,7 +372,7 @@ class ComplaintDetail(ComplaintSummary):
 # --- Workflow Action Payloads ---
 
 class VerifyActionRequest(BaseModel):
-    action: str = Field(..., pattern="^(start_review|reject|request_info)$")
+    action: str = Field(..., pattern="^(start_review|approve|reject|request_info)$")
     priority: Optional[Priority] = None
     target_department_id: Optional[int] = None
     comments: Optional[str] = Field(default=None, max_length=2000)
@@ -375,6 +381,10 @@ class VerifyActionRequest(BaseModel):
 
 class InfoResponseRequest(BaseModel):
     message: str = Field(..., min_length=2, max_length=2000)
+
+
+class PriorityUpdateRequest(BaseModel):
+    priority: Priority
 
 
 class AssignRequest(BaseModel):

@@ -114,21 +114,34 @@ def test_registration_approval_and_admin_password_recovery(client: TestClient):
     assert client.get("/api/admin/employee-requests", headers=admin).json() == []
     employee_session = _login(client, account["employee_id"], account["password"])
 
+    reset_queue = "/api/admin/password-reset-requests"
+    assert client.get(reset_queue, headers=admin).json() == []
+    assert client.get(reset_queue, headers=employee_session).status_code == 403
     unknown = client.post("/api/auth/forgot-password", json={**identity, "email": "wrong@example.com"})
+    assert client.get(reset_queue, headers=admin).json() == []
     matched = client.post("/api/auth/forgot-password", json=identity)
     repeated = client.post("/api/auth/forgot-password", json=identity)
     assert unknown.status_code == matched.status_code == repeated.status_code == 202
     assert unknown.json() == matched.json() == repeated.json()
     notifications = client.get("/api/notifications", headers=admin).json()["items"]
-    assert sum(n["event_type"] == "password_reset_requested" for n in notifications) == 1
+    reset_alerts = [n for n in notifications if n["event_type"] == "password_reset_requested"]
+    assert len(reset_alerts) == 1
     assert any(n["event_type"] == "account_registration_requested" for n in notifications)
+    alert_id = reset_alerts[0]["id"]
+    assert client.post(f"/api/notifications/{alert_id}/read", headers=admin).status_code == 200
+    requests = client.get(reset_queue, headers=admin).json()
+    assert [request["employee"]["id"] for request in requests] == [employee["id"]]
+    assert requests[0]["requested_at"]
 
     replacement = {"password": "Replacement123"}
     assert client.post(f"{path}/reset-password", headers=employee_session, json=replacement).status_code == 403
     assert client.post(f"{path}/reset-password", headers=admin, json=replacement).status_code == 200
+    assert client.get(reset_queue, headers=admin).json() == []
     assert client.get("/api/auth/me", headers=employee_session).status_code == 401
     assert client.post("/api/auth/login", json=login).status_code == 401
     assert client.post("/api/auth/login", json={**login, **replacement}).status_code == 200
+    assert client.post("/api/auth/forgot-password", json=identity).status_code == 202
+    assert len(client.get(reset_queue, headers=admin).json()) == 1
 
 
 def test_department_scoped_manager_and_internal_comments(client: TestClient):
@@ -141,10 +154,12 @@ def test_department_scoped_manager_and_internal_comments(client: TestClient):
     assert "ECM-2026-0002" in codes
     assert "ECM-2026-0006" not in codes
 
-    # Manager cannot verify Facilities complaint
-    fac_mgr = _login(client, "MGR-2001")
-    fac_list = client.get("/api/complaints", headers=fac_mgr).json()
-    c6 = next(c for c in fac_list if c["complaint_code"] == "ECM-2026-0006")
+    facilities_employee = _login(client, "MGR-2001")
+    fac_list = client.get("/api/complaints", headers=facilities_employee).json()
+    assert "ECM-2026-0002" not in {item["complaint_code"] for item in fac_list}
+    admin = _login(client, "ADM-0001")
+    all_complaints = client.get("/api/complaints", headers=admin).json()
+    c6 = next(c for c in all_complaints if c["complaint_code"] == "ECM-2026-0006")
     assert client.post(
         f"/api/complaints/{c6['id']}/verify",
         json={"action": "request_info", "comments": "More details please."},
@@ -156,7 +171,6 @@ def test_department_scoped_manager_and_internal_comments(client: TestClient):
     assert client.post(
         f"/api/complaints/{c2['id']}/comments", json={"body": "Manager update"}, headers=it_mgr
     ).status_code == 403
-    admin = _login(client, "ADM-0001")
     c_post = client.post(
         f"/api/complaints/{c2['id']}/comments",
         json={"body": "Vendor warranty ticket #9981", "is_internal": True},
@@ -175,10 +189,10 @@ def test_department_scoped_manager_and_internal_comments(client: TestClient):
 
 def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     emp = _login(client, "EMP-1001")
-    mgr = _login(client, "MGR-2001")
+    mgr = _login(client, "MGR-2002")
     admin = _login(client, "ADM-0001")
 
-    cats = client.get("/api/meta/categories", headers=emp).json()
+    cats = client.get("/api/meta/categories?for_complaints=true", headers=emp).json()
     cat_id = cats[0]["id"]
 
     created = client.post(
@@ -187,8 +201,7 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
             "category_id": cat_id,
             "contact_email": "reporter@example.com",
             "contact_phone": "+1-555-0101",
-            "title": "Broken workstation chair pneumatic cylinder",
-            "description": "Chair drops abruptly whenever seated.",
+            "title": "Desktop fails to start",
             "priority": "medium",
             "location_building": "HQ Tower A",
             "location_floor": "Floor 2",
@@ -211,13 +224,18 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     assert r1.status_code == 200 and r2.status_code == 200
     assert len(r2.json()["status_history"]) == len(r1.json()["status_history"])
 
-    # Admin can manually dispatch an unclaimed job without approval.
+    # A manager approves first. Admin can then manually dispatch the job.
     techs = client.get("/api/meta/technicians", headers=admin).json()
+    technician = next(tech for tech in techs if tech["employee_id"] == "TECH-3002")
     assert client.post(f"/api/complaints/{cid}/assign",
-                       json={"technician_pk": techs[0]["id"]}, headers=mgr).status_code == 403
+                       json={"technician_pk": technician["id"]}, headers=mgr).status_code == 403
+    assert client.post(f"/api/complaints/{cid}/assign",
+                       json={"technician_pk": technician["id"]}, headers=admin).status_code == 400
+    assert client.post(f"/api/complaints/{cid}/verify",
+                       json={"action": "approve"}, headers=mgr).status_code == 200
     assigned = client.post(
         f"/api/complaints/{cid}/assign",
-        json={"technician_pk": techs[0]["id"]},
+        json={"technician_pk": technician["id"]},
         headers=admin,
     )
     assert assigned.status_code == 200
@@ -234,14 +252,14 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
         headers=emp,
     )
     assert up.status_code == 201
-    img_res = client.get(up.json()["url"])
+    img_res = client.get(up.json()["url"], headers=emp)
     assert img_res.status_code == 200
-    assert "max-age=86400" in img_res.headers.get("cache-control", "")
+    assert img_res.headers["cache-control"] == "private, no-store"
     saved_img = Image.open(BytesIO(img_res.content))
     assert max(saved_img.size) <= 1920
 
     # Path traversal blocked on uploads
-    assert client.get("/api/uploads/..%2Fecmms.db").status_code in (400, 404)
+    assert client.get("/api/uploads/..%2Fecmms.db", headers=emp).status_code in (400, 404)
 
     # Employee cannot mark technician status
     assert client.post(
@@ -256,11 +274,79 @@ def test_invalid_transitions_and_oversized_photo_downscale(client: TestClient):
     emp1 = next(e for e in emps if e["employee_id"] == "EMP-1001")
     client.patch(f"/api/admin/employees/{emp1['id']}", json={"is_active": False}, headers=admin)
     assert client.post("/api/auth/login", json={"employee_id": "EMP-1001", "password": "Pass@123"}).status_code == 403
+    assert client.get(up.json()["url"], headers=emp).status_code == 401
+
+
+def test_only_it_manager_provisioning_and_priority_changes(client: TestClient):
+    admin = _login(client, "ADM-0001")
+    employee = _login(client, "EMP-1001")
+    technician = _login(client, "TECH-3002")
+    departments = client.get("/api/meta/departments", headers=admin).json()
+    facilities = next(item for item in departments if item["code"] == "FAC")
+    it = next(item for item in departments if item["code"] == "IT")
+    account = {
+        "employee_id": "MGR-SCOPE",
+        "full_name": "IT Review",
+        "email": "it.review@example.com",
+        "department_id": it["id"],
+        "role": "manager",
+        "password": "Temporary123",
+    }
+    assert client.post("/api/admin/employees", json={**account, "department_id": facilities["id"]}, headers=admin).status_code == 422
+    assert client.post("/api/admin/employees", json={**account, "managed_department_id": facilities["id"]}, headers=admin).status_code == 422
+    created = client.post("/api/admin/employees", json=account, headers=admin)
+    assert created.status_code == 201
+    manager = _login(client, "MGR-SCOPE", "Temporary123")
+    manager_path = f"/api/admin/employees/{created.json()['id']}"
+    assert client.patch(manager_path, json={"department_id": facilities["id"]}, headers=admin).status_code == 422
+    assert client.patch(manager_path, json={"managed_department_id": facilities["id"]}, headers=admin).status_code == 422
+
+    category = client.get("/api/meta/categories?for_complaints=true", headers=employee).json()[0]
+    created_complaint = client.post("/api/complaints", headers=employee, json={
+        "category_id": category["id"],
+        "contact_email": "reporter@example.com",
+        "contact_phone": "+91 98765 43210",
+        "title": "Desktop monitor stays blank",
+        "location_building": "HQ",
+        "location_floor": "1",
+        "location_room": "IT",
+    })
+    assert created_complaint.status_code == 201
+    complaint = created_complaint.json()
+    detail_path = f"/api/complaints/{complaint['id']}"
+    priority_path = f"{detail_path}/priority"
+    for unauthorized in (employee, technician, admin):
+        assert client.patch(priority_path, json={"priority": "high"}, headers=unauthorized).status_code == 403
+    assert client.patch(priority_path, json={"priority": "invalid"}, headers=manager).status_code == 422
+
+    change = client.patch(priority_path, json={"priority": "critical"}, headers=manager)
+    assert change.status_code == 200
+    updated = change.json()
+    assert updated["priority"] == "critical" and updated["status"] == "submitted"
+    assert updated["sla_resolve_due_at"] < complaint["sla_resolve_due_at"]
+    assert updated["status_history"][-1]["comments"] == "Priority changed from Medium to Critical."
+    repeated = client.patch(priority_path, json={"priority": "critical"}, headers=manager).json()
+    assert len(repeated["status_history"]) == len(updated["status_history"])
+    assert client.post(f"{detail_path}/claim", headers=technician).status_code == 409
+
+    approve = client.post(f"{detail_path}/verify", json={"action": "approve", "priority": "high"}, headers=manager)
+    assert approve.status_code == 200
+    assert approve.json()["priority"] == "high" and approve.json()["status"] == "approved"
+    assert client.post(f"{detail_path}/claim", headers=technician).status_code == 200
+    follow_up = client.patch(priority_path, json={"priority": "low"}, headers=manager)
+    assert follow_up.status_code == 200 and follow_up.json()["status"] == "accepted"
+    alerts = client.get("/api/notifications", headers=technician).json()["items"]
+    assert any(item["complaint_id"] == complaint["id"] and item["event_type"] == "priority_changed" for item in alerts)
+
+    resolution = {"status": "resolved", "resolution_notes": "Replaced faulty display cable."}
+    assert client.post(f"{detail_path}/technician-status", json=resolution, headers=technician).status_code == 200
+    assert client.patch(priority_path, json={"priority": "high"}, headers=manager).status_code == 400
+
 
 def test_pagination_and_query_latency(client: TestClient):
     emp = _login(client, "EMP-1001")
     head = _login(client, "HEAD-4001")
-    cats = client.get("/api/meta/categories", headers=emp).json()
+    cats = client.get("/api/meta/categories?for_complaints=true", headers=emp).json()
     cat_id = cats[0]["id"]
 
     for i in range(25):

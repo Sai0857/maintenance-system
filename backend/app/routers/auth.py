@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models import AccountRegistration, Department, Employee, Notification, UserRole, utcnow
 from app.schemas import AccountIdentity, ChangePasswordRequest, EmployeeSummary, LoginRequest, RegistrationRequest, TokenResponse
 from app.security import create_access_token, get_current_user, hash_password, password_fingerprint, verify_password
+from app.services import PASSWORD_RESET_EVENT, PASSWORD_RESET_PREFIX, PASSWORD_RESET_SUFFIX, complete_password_reset_requests
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -67,16 +68,17 @@ def forgot_password(payload: AccountIdentity, db: Session = Depends(get_db)):
         employee_id=payload.employee_id.upper(), email=payload.email.lower(), is_active=True,
     ).first()
     if account:
-        message = f"Employee {account.employee_id} requested a password reset. Verify their identity before resetting it."
+        message = f"{PASSWORD_RESET_PREFIX}{account.employee_id}{PASSWORD_RESET_SUFFIX}"
         recent = db.query(Notification.id).filter(
-            Notification.event_type == "password_reset_requested",
+            Notification.event_type == PASSWORD_RESET_EVENT,
             Notification.message == message,
+            Notification.delivery_status != "resolved",
             Notification.created_at >= utcnow() - timedelta(hours=1),
         ).first()
         if recent is None:
             admins = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True).all()
             db.add_all([
-                Notification(recipient_pk=admin.id, event_type="password_reset_requested",
+                Notification(recipient_pk=admin.id, event_type=PASSWORD_RESET_EVENT,
                              title="Password reset requested", message=message)
                 for admin in admins
             ])
@@ -107,6 +109,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This employee account has been deactivated. Contact System Admin.",
         )
+    if user.role == UserRole.MANAGER.value and not user.is_it_manager:
+        raise HTTPException(status_code=403, detail="Manager access is limited to the IT department.")
 
     token = create_access_token({
         "sub": user.employee_id, "role": user.role, "pwd": password_fingerprint(user.password_hash),
@@ -152,6 +156,7 @@ def change_password(
             detail="New password must differ from current password.",
         )
     current_user.password_hash = hash_password(payload.new_password)
+    complete_password_reset_requests(db, current_user.employee_id)
     db.commit()
     token = create_access_token({
         "sub": current_user.employee_id, "role": current_user.role,

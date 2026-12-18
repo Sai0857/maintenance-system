@@ -3,10 +3,12 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.complaint_categories import IT_COMPLAINT_CATEGORIES
 from app.config import settings
 from app.database import get_db
 from app.models import (
@@ -22,6 +24,7 @@ from app.models import (
     Employee,
     Feedback,
     PhotoType,
+    Priority,
     StatusHistory,
     UserRole,
     utcnow,
@@ -38,6 +41,7 @@ from app.schemas import (
     FeedbackCreate,
     FeedbackOut,
     InfoResponseRequest,
+    PriorityUpdateRequest,
     TechnicianStatusRequest,
     TriageSuggestionRequest,
     TriageSuggestionResponse,
@@ -57,16 +61,47 @@ from app.services import (
 )
 
 router = APIRouter(prefix="/api/complaints", tags=["Complaints"])
+upload_router = APIRouter(prefix="/api/uploads", tags=["Complaint Evidence"])
 complaint_writer = require_roles(
     UserRole.EMPLOYEE.value, UserRole.TECHNICIAN.value, UserRole.DEPT_HEAD.value, UserRole.ADMIN.value
 )
 
 DEPARTMENT_QUEUE_STATUSES = (
-    ComplaintStatus.SUBMITTED.value,
-    ComplaintStatus.UNDER_VERIFICATION.value,
     ComplaintStatus.APPROVED.value,
     ComplaintStatus.REOPENED.value,
 )
+PRIORITY_EDITABLE_STATUSES = {
+    ComplaintStatus.SUBMITTED.value,
+    ComplaintStatus.UNDER_VERIFICATION.value,
+    ComplaintStatus.MORE_INFO_REQUIRED.value,
+    ComplaintStatus.APPROVED.value,
+    ComplaintStatus.ASSIGNED.value,
+    ComplaintStatus.ACCEPTED.value,
+    ComplaintStatus.IN_PROGRESS.value,
+    ComplaintStatus.ON_HOLD.value,
+    ComplaintStatus.WAITING_FOR_PARTS.value,
+    ComplaintStatus.REOPENED.value,
+}
+
+
+def _assert_it_manager(complaint: Complaint, user: Employee) -> None:
+    if not user.is_it_manager or user.department_id != complaint.target_department_id:
+        raise HTTPException(status_code=403, detail="Only the IT department manager can review this complaint.")
+
+
+def _update_priority(db: Session, complaint: Complaint, priority: Optional[Priority], actor: Employee) -> bool:
+    if priority is None or priority.value == complaint.priority:
+        return False
+    previous_priority = complaint.priority
+    complaint.priority = priority.value
+    complaint.sla_verify_due_at, complaint.sla_resolve_due_at = compute_sla_deadlines(
+        db, complaint.category_id, complaint.priority, complaint.created_at
+    )
+    record_status_change(
+        db, complaint, complaint.status, actor,
+        f"Priority changed from {previous_priority.title()} to {priority.value.title()}.",
+    )
+    return True
 
 
 def _department_queue(technician: Employee):
@@ -96,6 +131,7 @@ def _lock_current_dispatch_state(db: Session, complaint: Complaint) -> None:
             Complaint.status == complaint.status,
             Complaint.assigned_technician_pk == complaint.assigned_technician_pk,
             Complaint.target_department_id == complaint.target_department_id,
+            Complaint.priority == complaint.priority,
         )
         .values(status=complaint.status)
     )
@@ -159,12 +195,8 @@ def _assert_can_view_complaint(complaint: Complaint, user: Employee) -> None:
             )
         return
     if user.role == UserRole.MANAGER.value:
-        managed_dept_id = user.manager_profile.managed_department_id if user.manager_profile else None
-        if managed_dept_id is None:
-            return
         if (
-            complaint.target_department_id == managed_dept_id
-            or complaint.reporter_department_id == managed_dept_id
+            complaint.target_department_id == user.department_id
             or complaint.employee_pk == user.id
         ):
             return
@@ -172,6 +204,30 @@ def _assert_can_view_complaint(complaint: Complaint, user: Employee) -> None:
             status_code=403,
             detail="This complaint belongs to another department.",
         )
+    raise HTTPException(status_code=403, detail="This role cannot view complaints.")
+
+
+@upload_router.get("/{file_name}")
+def serve_uploaded_image(
+    file_name: str,
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if "/" in file_name or "\\" in file_name or ".." in file_name:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    photo = db.query(ComplaintPhoto).options(joinedload(ComplaintPhoto.complaint)).filter_by(file_name=file_name).first()
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Image not found.")
+    _assert_can_view_complaint(photo.complaint, current_user)
+    upload_root = settings.upload_path.resolve()
+    target = (upload_root / file_name).resolve()
+    if target.parent != upload_root or not target.is_file():
+        raise HTTPException(status_code=404, detail="Image not found.")
+    return FileResponse(
+        target,
+        media_type=photo.mime_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/suggest-triage", response_model=TriageSuggestionResponse)
@@ -220,19 +276,12 @@ def list_complaints(
             )
         )
     elif current_user.role == UserRole.MANAGER.value:
-        managed_dept_id = (
-            current_user.manager_profile.managed_department_id
-            if current_user.manager_profile
-            else None
-        )
-        if managed_dept_id is not None:
-            query = query.filter(
-                or_(
-                    Complaint.target_department_id == managed_dept_id,
-                    Complaint.reporter_department_id == managed_dept_id,
-                    Complaint.employee_pk == current_user.id,
-                )
+        query = query.filter(
+            or_(
+                Complaint.target_department_id == current_user.department_id,
+                Complaint.employee_pk == current_user.id,
             )
+        )
 
     if status_filter:
         statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
@@ -283,12 +332,16 @@ def create_complaint(
     category = db.query(Category).filter(Category.id == payload.category_id, Category.is_active.is_(True)).first()
     if category is None:
         raise HTTPException(status_code=404, detail="Selected complaint category was not found or is inactive.")
+    if category.slug not in IT_COMPLAINT_CATEGORIES:
+        raise HTTPException(status_code=422, detail="Choose an IT complaint category.")
 
     asset = None
     if payload.asset_id is not None:
         asset = db.query(Asset).filter(Asset.id == payload.asset_id).first()
         if asset is None:
             raise HTTPException(status_code=404, detail="Selected QR asset was not found.")
+        if asset.category.slug not in (*IT_COMPLAINT_CATEGORIES, "it_computer"):
+            raise HTTPException(status_code=422, detail="Only IT equipment can be linked to a new complaint.")
 
     target_dept_id = category.default_department_id or current_user.department_id
     now = utcnow()
@@ -346,24 +399,22 @@ def create_complaint(
     )
 
     mgr_pks = find_managers_for_department(db, target_dept_id)
-    technician_ids = _department_technician_ids(db, target_dept_id)
     notify_users(
         db,
-        mgr_pks + technician_ids,
+        mgr_pks,
         complaint,
-        event_type="new_complaint",
-        title=f"New Complaint {code} ({payload.priority.value.upper()})",
+        event_type="complaint_pending_approval",
+        title=f"Approval Needed: {code} ({payload.priority.value.upper()})",
         message=f"{current_user.full_name} ({current_user.employee_id}) reported: {complaint.title} at {complaint.location_building}, {complaint.location_room}.",
     )
-    if not technician_ids:
+    if not mgr_pks:
         administrators = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True)
         notify_users(
-            db, mgr_pks + [employee_id for (employee_id,) in administrators], complaint,
+            db, (employee_id for (employee_id,) in administrators), complaint,
             event_type="dispatch_attention",
-            title=f"No department technicians: {code}",
-            message="This complaint's target department has no active technicians. An administrator can assign support.",
+            title=f"No manager configured: {code}",
+            message="Assign a manager to this complaint's department so the complaint can be reviewed.",
         )
-
     db.commit()
     loaded = _get_complaint_or_404(db, complaint.id)
     return serialize_complaint_detail(loaded, current_user)
@@ -463,20 +514,49 @@ async def upload_complaint_photo(
     return serialize_photo(photo)
 
 
+@router.patch("/{complaint_id}/priority", response_model=ComplaintDetail)
+def change_complaint_priority(
+    complaint_id: int,
+    payload: PriorityUpdateRequest,
+    current_user: Employee = Depends(require_roles(UserRole.MANAGER.value)),
+    db: Session = Depends(get_db),
+):
+    complaint = _get_complaint_or_404(db, complaint_id)
+    _assert_it_manager(complaint, current_user)
+    if complaint.status not in PRIORITY_EDITABLE_STATUSES:
+        raise HTTPException(status_code=400, detail="Priority can only be changed on active complaints.")
+    _lock_current_dispatch_state(db, complaint)
+    if _update_priority(db, complaint, payload.priority, current_user):
+        recipients = [complaint.employee_pk]
+        if complaint.assigned_technician_pk is not None:
+            recipients.append(complaint.assigned_technician_pk)
+        notify_users(
+            db, recipients, complaint,
+            event_type="priority_changed",
+            title=f"Priority Updated: {complaint.complaint_code}",
+            message=f"The priority for '{complaint.title}' is now {complaint.priority.title()}.",
+        )
+    db.commit()
+    return serialize_complaint_detail(_get_complaint_or_404(db, complaint.id), current_user)
+
+
 @router.post("/{complaint_id}/verify", response_model=ComplaintDetail)
 def verify_complaint(
     complaint_id: int,
     payload: VerifyActionRequest,
-    current_user: Employee = Depends(require_roles(UserRole.ADMIN.value)),
+    current_user: Employee = Depends(require_roles(UserRole.MANAGER.value, UserRole.ADMIN.value)),
     db: Session = Depends(get_db),
 ):
     complaint = _get_complaint_or_404(db, complaint_id)
+    if current_user.role == UserRole.MANAGER.value:
+        _assert_it_manager(complaint, current_user)
+    if payload.action == "approve" and current_user.role != UserRole.MANAGER.value:
+        raise HTTPException(status_code=403, detail="A manager must approve this complaint.")
 
     verifiable_statuses = {
         ComplaintStatus.SUBMITTED.value,
         ComplaintStatus.UNDER_VERIFICATION.value,
         ComplaintStatus.MORE_INFO_REQUIRED.value,
-        ComplaintStatus.REOPENED.value,
     }
     if complaint.status not in verifiable_statuses:
         raise HTTPException(
@@ -486,15 +566,11 @@ def verify_complaint(
 
     _lock_current_dispatch_state(db, complaint)
     now = utcnow()
-    if payload.priority and payload.priority.value != complaint.priority:
-        complaint.priority = payload.priority.value
-        verify_due, resolve_due = compute_sla_deadlines(
-            db, complaint.category_id, complaint.priority, complaint.created_at
-        )
-        complaint.sla_verify_due_at = verify_due
-        complaint.sla_resolve_due_at = resolve_due
+    _update_priority(db, complaint, payload.priority, current_user)
 
     if payload.target_department_id:
+        if current_user.role == UserRole.MANAGER.value or complaint.category.slug in IT_COMPLAINT_CATEGORIES:
+            raise HTTPException(status_code=403, detail="This review cannot change the support department.")
         dept = db.query(Department).filter(Department.id == payload.target_department_id).first()
         if dept is None:
             raise HTTPException(status_code=404, detail="Target department not found.")
@@ -505,6 +581,34 @@ def verify_complaint(
             record_status_change(
                 db, complaint, ComplaintStatus.UNDER_VERIFICATION.value, current_user,
                 payload.comments or "Manager started verification review.",
+            )
+    elif payload.action == "approve":
+        complaint.verified_by_pk = current_user.id
+        complaint.verified_at = now
+        record_status_change(
+            db, complaint, ComplaintStatus.APPROVED.value, current_user,
+            (payload.comments or "").strip() or "Manager approved this complaint for technical support.",
+        )
+        technician_ids = _department_technician_ids(db, complaint.target_department_id)
+        notify_users(
+            db, technician_ids, complaint,
+            event_type="new_complaint",
+            title=f"Approved Job: {complaint.complaint_code}",
+            message=f"{complaint.title} is available in your department queue.",
+        )
+        notify_users(
+            db, [complaint.employee_pk], complaint,
+            event_type="complaint_approved",
+            title=f"Approved: {complaint.complaint_code}",
+            message="Your manager approved the complaint for technical support.",
+        )
+        if not technician_ids:
+            administrators = db.query(Employee.id).filter_by(role=UserRole.ADMIN.value, is_active=True)
+            notify_users(
+                db, [current_user.id] + [employee_id for (employee_id,) in administrators], complaint,
+                event_type="dispatch_attention",
+                title=f"No department technicians: {complaint.complaint_code}",
+                message="The complaint was approved. An administrator can assign support.",
             )
     elif payload.action == "reject":
         reason = (payload.rejection_reason or payload.comments or "").strip()
@@ -595,7 +699,7 @@ def respond_to_info_request(
     mgr_pks = find_managers_for_department(db, complaint.target_department_id)
     notify_users(
         db,
-        mgr_pks + _department_technician_ids(db, complaint.target_department_id),
+        mgr_pks,
         complaint,
         event_type="info_provided",
         title=f"Info Updated: {complaint.complaint_code}",
@@ -639,6 +743,8 @@ def assign_complaint(
     )
     if tech is None:
         raise HTTPException(status_code=404, detail="Selected technician not found or inactive.")
+    if complaint.category.slug in IT_COMPLAINT_CATEGORIES and tech.department_id != complaint.target_department_id:
+        raise HTTPException(status_code=422, detail="Choose a technician from the complaint's support department.")
 
     _lock_current_dispatch_state(db, complaint)
     now = utcnow()
@@ -650,13 +756,7 @@ def assign_complaint(
     team_name = payload.team_name or (
         tech.technician_profile.team_name if tech.technician_profile else "Technical Support"
     )
-    if payload.priority and payload.priority.value != complaint.priority:
-        complaint.priority = payload.priority.value
-        verify_due, resolve_due = compute_sla_deadlines(
-            db, complaint.category_id, complaint.priority, complaint.created_at
-        )
-        complaint.sla_verify_due_at = verify_due
-        complaint.sla_resolve_due_at = resolve_due
+    _update_priority(db, complaint, payload.priority, current_user)
 
     assignment = Assignment(
         complaint_id=complaint.id,
@@ -853,8 +953,8 @@ def update_technician_status(
             [complaint.employee_pk],
             complaint,
             event_type="complaint_resolved",
-            title=f"Resolved - Confirmation Needed: {complaint.complaint_code}",
-            message=f"{current_user.full_name} marked '{complaint.title}' as resolved. Please inspect and confirm closure or reopen if needed.",
+            title=f"Resolved: {complaint.complaint_code}",
+            message=f"{current_user.full_name} resolved '{complaint.title}'. You can raise a dispute if the issue persists.",
         )
         notify_users(
             db,
@@ -862,7 +962,7 @@ def update_technician_status(
             complaint,
             event_type="complaint_resolved",
             title=f"Work Resolved: {complaint.complaint_code}",
-            message=f"{current_user.full_name} resolved '{complaint.title}'. Awaiting employee confirmation.",
+            message=f"{current_user.full_name} resolved '{complaint.title}'.",
         )
     elif target == ComplaintStatus.NOT_RESOLVED.value:
         notify_users(
@@ -889,18 +989,18 @@ def update_technician_status(
 def employee_confirm_resolution(
     complaint_id: int,
     payload: EmployeeConfirmRequest,
-    current_user: Employee = Depends(complaint_writer),
+    current_user: Employee = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     complaint = _get_complaint_or_404(db, complaint_id)
-    if current_user.id != complaint.employee_pk and current_user.role != UserRole.ADMIN.value:
-        raise HTTPException(status_code=403, detail="Only the reporting employee can confirm or reopen resolution.")
-    returned = complaint.status == ComplaintStatus.NOT_RESOLVED.value
-    if complaint.status not in {ComplaintStatus.RESOLVED.value, ComplaintStatus.EMPLOYEE_CONFIRMATION.value} and not (returned and not payload.confirmed):
-        raise HTTPException(
-            status_code=400,
-            detail="Only resolved complaints awaiting confirmation can be confirmed or reopened.",
-        )
+    if current_user.id != complaint.employee_pk:
+        raise HTTPException(status_code=403, detail="Only the original reporter can act on this resolution.")
+    if payload.confirmed and complaint.status != ComplaintStatus.EMPLOYEE_CONFIRMATION.value:
+        raise HTTPException(status_code=400, detail="This complaint does not require confirmation.")
+    if not payload.confirmed and complaint.status not in {
+        ComplaintStatus.RESOLVED.value, ComplaintStatus.EMPLOYEE_CONFIRMATION.value
+    }:
+        raise HTTPException(status_code=400, detail="Only resolved complaints can be disputed.")
 
     _lock_current_dispatch_state(db, complaint)
     now = utcnow()
@@ -941,27 +1041,16 @@ def employee_confirm_resolution(
         if len(reason) < 5:
             raise HTTPException(
                 status_code=400,
-                detail="Please provide a comment (at least 5 characters) explaining why the issue is being reopened.",
+                detail="Enter at least 5 characters explaining why you dispute the resolution.",
             )
         complaint.reopened_count += 1
         complaint.resolved_at = None
-        if returned:
-            for assignment in complaint.assignments:
-                if assignment.is_active:
-                    assignment.is_active = False
-                    assignment.unassigned_at = now
-            complaint.assigned_technician_pk = None
-            complaint.assigned_team = None
-            complaint.assigned_at = None
-            complaint.accepted_at = None
-            complaint.started_at = None
-            complaint.resolution_notes = None
         record_status_change(
             db,
             complaint,
             ComplaintStatus.REOPENED.value,
             current_user,
-            f"Reopened by employee: {reason}",
+            f"Resolution disputed by the reporter: {reason}",
         )
         db.add(
             ComplaintComment(
@@ -980,8 +1069,8 @@ def employee_confirm_resolution(
             targets,
             complaint,
             event_type="complaint_reopened",
-            title=f"Reopened: {complaint.complaint_code}",
-            message=f"{current_user.full_name} reopened '{complaint.title}'. Reason: {reason}",
+            title=f"Dispute Raised: {complaint.complaint_code}",
+            message=f"{current_user.full_name} disputed the resolution of '{complaint.title}': {reason}",
         )
 
     db.commit()

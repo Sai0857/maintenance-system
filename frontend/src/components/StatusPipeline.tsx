@@ -1,11 +1,18 @@
 import React from "react";
 import {
   AlertTriangle,
+  AppWindow,
+  Barcode,
   Check,
   CheckCircle2,
   Clock,
   HelpCircle,
   Monitor,
+  Network,
+  PanelsTopLeft,
+  Phone,
+  Printer,
+  Server,
   ShieldAlert,
   Sparkles,
   Wrench,
@@ -49,6 +56,20 @@ export function CategoryIcon({
   switch (icon) {
     case "monitor":
       return <Monitor className={className} />;
+    case "printer":
+      return <Printer className={className} />;
+    case "network":
+      return <Network className={className} />;
+    case "barcode":
+      return <Barcode className={className} />;
+    case "panels":
+      return <PanelsTopLeft className={className} />;
+    case "server":
+      return <Server className={className} />;
+    case "app-window":
+      return <AppWindow className={className} />;
+    case "phone":
+      return <Phone className={className} />;
     case "zap":
       return <Zap className={className} />;
     case "sparkles":
@@ -64,10 +85,10 @@ export function CategoryIcon({
 
 const PIPELINE_STEPS: { key: string; label: string }[] = [
   { key: "submitted", label: "Submitted" },
+  { key: "approved", label: "Approved" },
   { key: "accepted", label: "Accepted" },
   { key: "in_progress", label: "In Progress" },
   { key: "resolved", label: "Resolved" },
-  { key: "closed", label: "Confirmed & Closed" },
 ];
 
 function getPipelineStageIndex(status: ComplaintStatus): number {
@@ -75,19 +96,19 @@ function getPipelineStageIndex(status: ComplaintStatus): number {
     case "submitted":
     case "under_verification":
     case "more_info_required":
-    case "reopened":
+      return 0;
     case "approved":
     case "assigned":
-      return 0;
-    case "accepted":
       return 1;
+    case "reopened":
+    case "accepted":
+      return 2;
     case "in_progress":
     case "on_hold":
     case "waiting_for_parts":
-      return 2;
+      return 3;
     case "resolved":
     case "employee_confirmation":
-      return 3;
     case "closed":
       return 4;
     case "rejected":
@@ -116,8 +137,9 @@ export function StatusPipeline({ status }: { status: ComplaintStatus }) {
     <div className="w-full">
       <div className="grid grid-cols-2 gap-2 @min-[32rem]:flex @min-[32rem]:items-center @min-[32rem]:gap-1">
         {PIPELINE_STEPS.map((step, idx) => {
-          const isCompleted = idx < activeIndex || status === "closed";
-          const isCurrent = idx === activeIndex && status !== "closed";
+          const complete = status === "resolved" || status === "closed";
+          const isCompleted = idx < activeIndex || complete;
+          const isCurrent = idx === activeIndex && !complete;
           return (
             <React.Fragment key={step.key}>
               <div className="flex min-w-0 items-center gap-2 @min-[32rem]:flex-col @min-[32rem]:gap-1.5 @min-[32rem]:text-center">

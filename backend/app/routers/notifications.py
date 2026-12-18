@@ -49,9 +49,9 @@ def mark_notification_read(
     if notif is None:
         raise HTTPException(status_code=404, detail="Notification not found.")
     if not notif.is_read:
-        notif.is_read = True
-        notif.read_at = utcnow()
-        notif.delivery_status = "read"
+        db.query(Notification).filter_by(
+            id=notification_id, recipient_pk=current_user.id, is_read=False,
+        ).update({"is_read": True, "read_at": utcnow(), "delivery_status": "read"})
         db.commit()
         db.refresh(notif)
     return NotificationOut.model_validate(notif)

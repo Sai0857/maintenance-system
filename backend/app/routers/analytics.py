@@ -63,16 +63,7 @@ def _load_scoped_complaints(
         q = q.options(selectinload(Complaint.status_history), joinedload(Complaint.contact_override))
 
     if current_user.role == UserRole.MANAGER.value:
-        managed_dept_id = (
-            current_user.manager_profile.managed_department_id
-            if current_user.manager_profile
-            else None
-        )
-        if managed_dept_id is not None:
-            q = q.filter(
-                (Complaint.target_department_id == managed_dept_id)
-                | (Complaint.reporter_department_id == managed_dept_id)
-            )
+        q = q.filter(Complaint.target_department_id == current_user.department_id)
 
     if department_id:
         q = q.filter(
@@ -120,11 +111,16 @@ def get_analytics_overview(
     pending_verification = sum(1 for c in complaints if c.status in pending_verification_statuses)
     in_progress = sum(1 for c in complaints if c.status in in_progress_statuses)
     awaiting_confirmation = sum(
-        1 for c in complaints
-        if c.status in {ComplaintStatus.RESOLVED.value, ComplaintStatus.EMPLOYEE_CONFIRMATION.value}
+        1 for c in complaints if c.status == ComplaintStatus.EMPLOYEE_CONFIRMATION.value
     )
+    resolved = sum(1 for c in complaints if c.status == ComplaintStatus.RESOLVED.value)
     closed = sum(1 for c in complaints if c.status == ComplaintStatus.CLOSED.value)
     rejected = sum(1 for c in complaints if c.status == ComplaintStatus.REJECTED.value)
+    non_open_statuses = {
+        ComplaintStatus.RESOLVED.value,
+        ComplaintStatus.CLOSED.value,
+        ComplaintStatus.REJECTED.value,
+    }
     overdue_count = sum(1 for c in complaints if is_complaint_overdue(c, now))
     escalated_count = sum(1 for c in complaints if c.is_escalated)
     reopened_count = sum(1 for c in complaints if c.reopened_count > 0)
@@ -143,6 +139,7 @@ def get_analytics_overview(
     hotspot_map: dict[str, dict] = {}
 
     for c in complaints:
+        is_open = c.status not in non_open_statuses
         by_status[c.status] += 1
         by_priority[c.priority] += 1
         res_h = _hours_between(c.created_at, c.resolved_at)
@@ -161,7 +158,7 @@ def get_analytics_overview(
             }
         entry = by_category_map[cat_name]
         entry["count"] += 1
-        if c.status not in {ComplaintStatus.CLOSED.value, ComplaintStatus.REJECTED.value}:
+        if is_open:
             entry["open"] += 1
         if is_complaint_overdue(c, now):
             entry["overdue"] += 1
@@ -182,7 +179,7 @@ def get_analytics_overview(
         d_entry["total"] += 1
         if c.status == ComplaintStatus.CLOSED.value:
             d_entry["closed"] += 1
-        elif c.status != ComplaintStatus.REJECTED.value:
+        elif is_open:
             d_entry["open"] += 1
         if is_complaint_overdue(c, now):
             d_entry["overdue"] += 1
@@ -233,7 +230,7 @@ def get_analytics_overview(
             }
         hs = hotspot_map[hk]
         hs["count"] += 1
-        if c.status not in {ComplaintStatus.CLOSED.value, ComplaintStatus.REJECTED.value}:
+        if is_open:
             hs["open_count"] += 1
         if c.created_at > hs["latest_at"]:
             hs["latest_at"] = c.created_at
@@ -280,10 +277,11 @@ def get_analytics_overview(
     return {
         "kpis": {
             "total_complaints": total,
-            "open_complaints": total - closed - rejected,
+            "open_complaints": total - resolved - closed - rejected,
             "pending_verification": pending_verification,
             "in_progress": in_progress,
             "awaiting_confirmation": awaiting_confirmation,
+            "resolved_complaints": resolved,
             "closed_complaints": closed,
             "rejected_complaints": rejected,
             "overdue_count": overdue_count,

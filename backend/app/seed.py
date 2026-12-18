@@ -4,6 +4,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from sqlalchemy.orm import Session
 
+from app.complaint_categories import ensure_it_complaint_categories
 from app.config import settings
 from app.models import (
     Asset,
@@ -59,6 +60,7 @@ def _create_sample_evidence_image(
 
 def seed_database(db: Session) -> None:
     if db.query(Department).count() > 0:
+        ensure_it_complaint_categories(db)
         return
 
     now = utcnow()
@@ -126,8 +128,8 @@ def seed_database(db: Session) -> None:
         email="priya.nair@ecmms.local",
         phone="+1-555-0201",
         department_id=dept_fac.id,
-        designation="Facilities & Workplace Manager",
-        role=UserRole.MANAGER.value,
+        designation="Facilities & Workplace Staff",
+        role=UserRole.EMPLOYEE.value,
         password_hash=default_pw_hash,
     )
     mgr_david = Employee(
@@ -198,7 +200,6 @@ def seed_database(db: Session) -> None:
     db.flush()
 
     db.add_all([
-        Manager(employee_pk=mgr_priya.id, managed_department_id=None, escalation_level=1, can_approve_critical=True),
         Manager(employee_pk=mgr_david.id, managed_department_id=dept_it.id, escalation_level=1, can_approve_critical=True),
         Technician(employee_pk=tech_rohan.id, team_name="Facilities Rapid Response", specialty="HVAC, Plumbing & Carpentry", is_available=True, max_active_tasks=8),
         Technician(employee_pk=tech_elena.id, team_name="IT Field Support", specialty="Workstations, Printers & Wi-Fi", is_available=True, max_active_tasks=8),
@@ -691,3 +692,4 @@ def seed_database(db: Session) -> None:
     ])
 
     db.commit()
+    ensure_it_complaint_categories(db)

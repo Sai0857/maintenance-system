@@ -14,19 +14,27 @@ import type {
   Employee,
   NotificationItem,
   PhotoType,
+  PasswordResetRequest,
   Priority,
   SlaRule,
   TriageSuggestion,
   UserRole,
 } from "./types";
+import { downloadAndroidReport } from "./androidReportDownload";
 
 const TOKEN_KEY = "ecmms_access_token";
+let sessionRequests = new AbortController();
+let sessionToken = getStoredToken();
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
 export function setStoredToken(token: string | null): void {
+  if (token === sessionToken && token === getStoredToken()) return;
+  sessionRequests.abort();
+  sessionRequests = new AbortController();
+  sessionToken = token;
   if (token) {
     localStorage.setItem(TOKEN_KEY, token);
   } else {
@@ -34,8 +42,21 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+export function onExternalSessionChange(listener: () => void): () => void {
+  const handleStorage = (event: StorageEvent) => {
+    if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return;
+    if (getStoredToken() === sessionToken) return;
+    sessionRequests.abort();
+    sessionRequests = new AbortController();
+    sessionToken = null;
+    listener();
+  };
+  window.addEventListener("storage", handleStorage);
+  return () => window.removeEventListener("storage", handleStorage);
+}
+
+async function fetchResponse(path: string, options: RequestInit = {}): Promise<Response> {
+  const token = getStoredToken() === sessionToken ? sessionToken : null;
   const headers = new Headers(options.headers || {});
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
@@ -44,7 +65,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, headers, signal: options.signal ?? sessionRequests.signal });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -59,10 +80,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     }
     throw new Error(message);
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetchResponse(path, options);
+  return response.json() as Promise<T>;
 }
 
 export const api = {
+  complaintPhoto: async (fileName: string, signal: AbortSignal) => {
+    const response = await fetchResponse(`/api/uploads/${encodeURIComponent(fileName)}`, {
+      signal,
+      cache: "no-store",
+    });
+    return response.blob();
+  },
   login: (employee_id: string, password: string) =>
     request<{ access_token: string; token_type: string; user: Employee }>("/api/auth/login", {
       method: "POST",
@@ -98,6 +131,7 @@ export const api = {
   // Meta
   categories: (includeInactive = false) =>
     request<Category[]>(`/api/meta/categories?include_inactive=${includeInactive}`),
+  complaintCategories: () => request<Category[]>("/api/meta/categories?for_complaints=true"),
   departments: () => request<Department[]>("/api/meta/departments"),
   technicians: () => request<Employee[]>("/api/meta/technicians"),
   assets: () => request<Asset[]>("/api/meta/assets"),
@@ -178,7 +212,7 @@ export const api = {
   verifyComplaint: (
     complaintId: number,
     payload: {
-      action: "start_review" | "reject" | "request_info";
+      action: "start_review" | "approve" | "reject" | "request_info";
       priority?: Priority;
       target_department_id?: number;
       comments?: string;
@@ -188,6 +222,11 @@ export const api = {
     request<ComplaintDetail>(`/api/complaints/${complaintId}/verify`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  updateComplaintPriority: (complaintId: number, priority: Priority) =>
+    request<ComplaintDetail>(`/api/complaints/${complaintId}/priority`, {
+      method: "PATCH",
+      body: JSON.stringify({ priority }),
     }),
 
   respondInfo: (complaintId: number, message: string) =>
@@ -224,20 +263,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  confirmResolution: (
-    complaintId: number,
-    payload: {
-      confirmed: boolean;
-      comments?: string;
-      rating?: number;
-      timeliness_rating?: number;
-      quality_rating?: number;
-      feedback_comments?: string;
-    }
-  ) =>
+  raiseDispute: (complaintId: number, comments: string) =>
     request<ComplaintDetail>(`/api/complaints/${complaintId}/confirm`, {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ confirmed: false, comments }),
     }),
 
   addComment: (
@@ -282,12 +311,15 @@ export const api = {
     if (params?.department_id) sp.set("department_id", String(params.department_id));
     if (params?.category_id) sp.set("category_id", String(params.category_id));
     if (params?.days) sp.set("days", String(params.days));
-    const token = getStoredToken();
-    const res = await fetch(`/api/analytics/export?${sp.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok) throw new Error("Failed to export report.");
+    const signal = sessionRequests.signal;
+    const token = getStoredToken() === sessionToken ? sessionToken : null;
+    if (token) {
+      const androidDownload = downloadAndroidReport(sp.toString(), token, signal);
+      if (androidDownload) return androidDownload;
+    }
+    const res = await fetchResponse(`/api/analytics/export?${sp.toString()}`, { signal });
     const blob = await res.blob();
+    if (signal.aborted) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -301,6 +333,7 @@ export const api = {
   // Admin
   adminEmployees: () => request<Employee[]>("/api/admin/employees"),
   adminEmployeeRequests: () => request<Employee[]>("/api/admin/employee-requests"),
+  adminPasswordResetRequests: () => request<PasswordResetRequest[]>("/api/admin/password-reset-requests"),
   adminResetPassword: (employeeId: number, password: string) =>
     request<{ message: string }>(`/api/admin/employees/${employeeId}/reset-password`, {
       method: "POST",

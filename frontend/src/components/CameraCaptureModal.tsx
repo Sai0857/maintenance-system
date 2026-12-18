@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import { Camera, QrCode, RefreshCw, Upload, X } from "lucide-react";
 import type { Asset } from "../types";
+import { useBackAction } from "../workspaceBack";
 
 interface CameraCaptureModalProps {
   open: boolean;
@@ -15,6 +16,7 @@ export function CameraCaptureModal({ open, onClose, onCapture }: CameraCaptureMo
   const streamRef = useRef<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  useBackAction(open, onClose, 30);
 
   useEffect(() => {
     if (!open) return;
@@ -160,6 +162,7 @@ export function QrScannerModal({ open, assets, allowManualEntry = false, onClose
   const [camStatus, setCamStatus] = useState("Looking for QR code...");
   const [hasCamera, setHasCamera] = useState(false);
   const callbacks = useRef({ onClose, onDetected });
+  useBackAction(open, onClose, 30);
 
   useEffect(() => {
     callbacks.current = { onClose, onDetected };

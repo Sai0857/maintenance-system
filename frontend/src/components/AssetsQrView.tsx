@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { MapPin, Plus, Printer, QrCode, Search, Wrench, X } from "lucide-react";
 import { api } from "../api";
+import { printDocument } from "../printDocument";
+import { useBackAction } from "../workspaceBack";
 import type { Asset, AssetRegistrationRequest, Category, Employee } from "../types";
 import { formatRelativeTime } from "../utils";
 import { QrScannerModal } from "./CameraCaptureModal";
@@ -10,6 +12,7 @@ interface AssetsQrViewProps {
   currentUser: Employee;
   assets: Asset[];
   categories: Category[];
+  refreshVersion: number;
   onAssetCreated: () => void;
   onReportForAsset: (asset: Asset) => void;
 }
@@ -18,7 +21,7 @@ function QrCanvasImage({ payload }: { payload: string }) {
   const [dataUrl, setDataUrl] = useState<string>("");
 
   useEffect(() => {
-    QRCode.toDataURL(payload, { width: 160, margin: 1 }).then(setDataUrl).catch(() => {});
+    QRCode.toDataURL(payload, { width: 192, margin: 4 }).then(setDataUrl).catch(() => {});
   }, [payload]);
 
   if (!dataUrl) {
@@ -31,11 +34,15 @@ export function AssetsQrView({
   currentUser,
   assets,
   categories,
+  refreshVersion,
   onAssetCreated,
   onReportForAsset,
 }: AssetsQrViewProps) {
   const [showCreate, setShowCreate] = useState(false);
   const [printAsset, setPrintAsset] = useState<Asset | null>(null);
+  const [printError, setPrintError] = useState("");
+  const [printing, setPrinting] = useState(false);
+  const sticker = useRef<HTMLDivElement>(null);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [catId, setCatId] = useState<number>(categories[0]?.id || 1);
@@ -53,6 +60,8 @@ export function AssetsQrView({
   const [notice, setNotice] = useState("");
   const [reviewingRequest, setReviewingRequest] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  useBackAction(Boolean(printAsset), () => setPrintAsset(null), 20);
+  useBackAction(showCreate, () => { if (!saving) setShowCreate(false); }, 10);
 
   const isAdmin = currentUser.role === "admin";
   const canManageAssets = isAdmin || currentUser.role === "technician";
@@ -65,6 +74,24 @@ export function AssetsQrView({
   );
   const registeredCodes = new Set(assets.map((asset) => asset.asset_code.toUpperCase()));
   const pendingRequests = requests.filter((request) => !registeredCodes.has(request.details.asset_code));
+  const handlePrint = async () => {
+    if (!printAsset || !sticker.current || printing) return;
+    setPrintError("");
+    setPrinting(true);
+    const label = sticker.current.cloneNode(true) as HTMLDivElement;
+    try {
+      const qr = await QRCode.toDataURL(printAsset.qr_payload, { width: 384, margin: 4 });
+      const image = document.createElement("img");
+      image.src = qr;
+      image.alt = printAsset.asset_code;
+      label.querySelector("[data-print-qr]")?.replaceChildren(image);
+      await printDocument(`ECMMS Sticker ${printAsset.asset_code}`, label);
+    } catch (error) {
+      setPrintError(error instanceof Error ? error.message : "Couldn’t print the QR sticker.");
+    } finally {
+      setPrinting(false);
+    }
+  };
   const closeScanner = useCallback(() => setQrOpen(false), []);
   const fillCodeFromQr = useCallback((value: string) => {
     const identity = value.trim().replace(/^ECMM-ASSET:/i, "").trim().toUpperCase();
@@ -103,7 +130,7 @@ export function AssetsQrView({
       active = false;
       clearInterval(timer);
     };
-  }, [isAdmin, requestRetry]);
+  }, [isAdmin, requestRetry, refreshVersion]);
 
   const reviewRequest = ({ details }: AssetRegistrationRequest) => {
     setReviewingRequest(true);
@@ -386,7 +413,10 @@ export function AssetsQrView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPrintAsset(asset)}
+                  onClick={() => {
+                    setPrintError("");
+                    setPrintAsset(asset);
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   <Printer className="h-3 w-3" />
@@ -402,18 +432,18 @@ export function AssetsQrView({
       <QrScannerModal open={qrOpen} assets={[]} onClose={closeScanner} onDetected={fillCodeFromQr} />
       {printAsset && (
         <div className="workspace-scroll-dialog fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
-          <div className="max-h-full w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-2xl space-y-4 sm:p-6">
+          <div role="dialog" aria-modal="true" aria-label="Asset QR Sticker" className="max-h-full w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-2xl space-y-4 sm:p-6">
             <div className="flex items-center justify-between no-print">
               <span className="text-xs font-bold uppercase text-slate-400">Asset QR Sticker</span>
               <button type="button" aria-label="Close QR sticker" className="grid size-11 place-items-center rounded-lg hover:bg-slate-100" onClick={() => setPrintAsset(null)}>
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>
-            <div className="rounded-2xl border-2 border-dashed border-slate-300 p-5 flex flex-col items-center gap-2">
+            <div ref={sticker} className="qr-label rounded-2xl border-2 border-dashed border-slate-300 p-5 flex flex-col items-center gap-2">
               <div className="text-[10px] font-bold uppercase tracking-widest text-blue-700">
                 ECMMS · Scan to Report Issue
               </div>
-              <QrCanvasImage payload={printAsset.qr_payload} />
+              <div data-print-qr><QrCanvasImage key={printAsset.qr_payload} payload={printAsset.qr_payload} /></div>
               <div className="font-mono text-sm font-bold text-slate-900">
                 {printAsset.asset_code}
               </div>
@@ -424,12 +454,14 @@ export function AssetsQrView({
             </div>
             <button
               type="button"
-              onClick={() => window.print()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 no-print"
+              onClick={handlePrint}
+              disabled={printing}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50 no-print"
             >
               <Printer className="h-4 w-4" />
-              Print Sticker
+              {printing ? "Preparing…" : "Print Sticker"}
             </button>
+            {printError && <p role="alert" className="text-sm text-rose-700">{printError}</p>}
           </div>
         </div>
       )}

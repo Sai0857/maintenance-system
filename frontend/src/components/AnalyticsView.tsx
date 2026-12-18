@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { api } from "../api";
+import { printDocument } from "../printDocument";
 import type { AnalyticsOverview, Category, Department } from "../types";
 import { PRIORITY_META } from "../utils";
 
@@ -28,32 +29,66 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
   const [days, setDays] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
+  const [exportMessage, setExportMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [printing, setPrinting] = useState(false);
+  const report = useRef<HTMLDivElement>(null);
 
-  const load = async () => {
+  useEffect(() => {
+    let active = true;
     setLoading(true);
+    setLoadError("");
+    setData(null);
+    api.analyticsOverview({
+      department_id: departmentId || undefined,
+      category_id: categoryId || undefined,
+      days: days || undefined,
+    }).then((result) => {
+      if (active) setData(result);
+    }).catch((error: unknown) => {
+      if (active) setLoadError(error instanceof Error ? error.message : "Couldn’t load the report.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [departmentId, categoryId, days]);
+
+  const handlePrint = async () => {
+    if (!report.current || !data || loading || printing) return;
+    setPrinting(true);
+    setExportMessage(null);
+    const department = departments.find((item) => item.id === departmentId)?.name ?? "All Departments";
+    const category = categories.find((item) => item.id === categoryId)?.name ?? "All Categories";
+    const period = days ? `Last ${days} Days` : "All Time";
     try {
-      const res = await api.analyticsOverview({
+      await printDocument("ECMMS Analytics & Reports", report.current, `${department} · ${category} · ${period}`);
+    } catch (error) {
+      setExportMessage({ text: error instanceof Error ? error.message : "Couldn’t print the report.", error: true });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const handleExport = async (format: "csv" | "xlsx") => {
+    setExportMessage(null);
+    setExporting(format);
+    try {
+      const location = await api.downloadReport(format, {
         department_id: departmentId || undefined,
         category_id: categoryId || undefined,
         days: days || undefined,
       });
-      setData(res);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, [departmentId, categoryId, days]);
-
-  const handleExport = async (format: "csv" | "xlsx") => {
-    setExporting(format);
-    try {
-      await api.downloadReport(format, {
-        department_id: departmentId || undefined,
-        category_id: categoryId || undefined,
-        days: days || undefined,
+      if (location === "downloads" || location === "file") {
+        setExportMessage({
+          text: location === "downloads" ? "Report saved to Downloads." : "Report saved.",
+          error: false,
+        });
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      setExportMessage({
+        text: error instanceof Error ? error.message : "Couldn’t save the report. Try again.",
+        error: true,
       });
     } finally {
       setExporting(null);
@@ -132,21 +167,28 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            onClick={handlePrint}
+            disabled={loading || !data || printing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <Printer className="h-3.5 w-3.5" />
-            Print
+            {printing ? "Preparing…" : "Print"}
           </button>
         </div>
+        {exportMessage && (
+          <p role={exportMessage.error ? "alert" : "status"} className={`w-full text-sm ${exportMessage.error ? "text-rose-700" : "text-emerald-700"}`}>
+            {exportMessage.text}
+          </p>
+        )}
       </div>
 
-      {loading && !data ? (
+      {loadError && <p role="alert" className="text-sm text-rose-700">{loadError}</p>}
+      {loading ? (
         <div className="py-16 text-center text-sm text-slate-500">Calculating KPI metrics...</div>
       ) : (
         data &&
         kpis && (
-          <>
+          <div ref={report} className="space-y-6">
             {/* Section 16 KPI Grid */}
             <div className="grid grid-cols-2 @min-[56rem]:grid-cols-4 gap-3.5">
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -158,7 +200,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                   {kpis.total_complaints}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500">
-                  {kpis.open_complaints} open · {kpis.closed_complaints} closed ·{" "}
+                  {kpis.open_complaints} open · {kpis.closed_complaints + (kpis.resolved_complaints ?? 0)} completed ·{" "}
                   {kpis.rejected_complaints} rejected
                 </div>
               </div>
@@ -446,7 +488,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                       ) : (
                         <span className="inline-flex items-center gap-1 text-teal-700 font-medium">
                           <CheckCircle2 className="h-3 w-3" />
-                          All resolved
+                          No open complaints
                         </span>
                       )}
                     </div>
@@ -454,7 +496,7 @@ export function AnalyticsView({ departments, categories }: AnalyticsViewProps) {
                 ))}
               </div>
             </div>
-          </>
+          </div>
         )
       )}
     </div>

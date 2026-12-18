@@ -109,6 +109,10 @@ class Employee(Base):
         "Notification", back_populates="recipient", cascade="all, delete-orphan"
     )
 
+    @property
+    def is_it_manager(self) -> bool:
+        return self.role == UserRole.MANAGER.value and self.department.code == "IT" and self.department.is_active
+
 
 class AccountRegistration(Base):
     __tablename__ = "account_registrations"

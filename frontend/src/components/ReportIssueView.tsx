@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   Camera,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { useBackAction } from "../workspaceBack";
 import type {
   Asset,
   Category,
@@ -32,6 +33,7 @@ interface ReportIssueViewProps {
   preselectedAsset?: Asset | null;
   onClearPreselectedAsset?: () => void;
   onSubmitted: (complaint: ComplaintDetail) => void;
+  onBack: () => void;
   onOpenComplaint: (id: number) => void;
 }
 
@@ -48,6 +50,7 @@ export function ReportIssueView({
   preselectedAsset,
   onClearPreselectedAsset,
   onSubmitted,
+  onBack,
   onOpenComplaint,
 }: ReportIssueViewProps) {
   const [categoryId, setCategoryId] = useState<number>(categories[0]?.id || 0);
@@ -55,6 +58,12 @@ export function ReportIssueView({
   const [description, setDescription] = useState("");
   const [contactEmail, setContactEmail] = useState("");
   const [contactPhone, setContactPhone] = useState("");
+  const [useRegisteredContact, setUseRegisteredContact] = useState(true);
+  const registeredEmail = currentUser.email.trim();
+  const registeredPhone = currentUser.phone?.trim() ?? "";
+  const useStoredEmail = useRegisteredContact && /^[^\s@]+@[^\s@]+$/.test(registeredEmail);
+  const useStoredPhone = useRegisteredContact && registeredPhone.length <= 40
+    && /^[0-9+().#\- xX]*[0-9][0-9+().#\- xX]*$/.test(registeredPhone);
   const [priority, setPriority] = useState<Priority>("medium");
   const [building, setBuilding] = useState("HQ Tower A");
   const [floor, setFloor] = useState("Floor 2");
@@ -72,6 +81,26 @@ export function ReportIssueView({
   const [error, setError] = useState<string | null>(null);
   const [createdTicket, setCreatedTicket] = useState<ComplaintDetail | null>(null);
   const [failedPhotos, setFailedPhotos] = useState(0);
+  const [confirmLeaving, setConfirmLeaving] = useState(false);
+  const discardDialog = useRef<HTMLDialogElement>(null);
+  const pendingPhotos = useRef(photos);
+  const draft = !createdTicket && Boolean(
+    title || description || contactEmail || contactPhone || room || workstation || locationNotes ||
+    linkedAsset || gps || photos.length || priority !== "medium" ||
+    building !== "HQ Tower A" || floor !== "Floor 2" ||
+    (categoryId && categoryId !== categories[0]?.id)
+  );
+  useBackAction(draft || submitting, () => {
+    if (!submitting) setConfirmLeaving(true);
+  }, 5);
+
+  useEffect(() => {
+    if (confirmLeaving && !discardDialog.current?.open) discardDialog.current?.showModal();
+  }, [confirmLeaving]);
+  useEffect(() => { pendingPhotos.current = photos; }, [photos]);
+  useEffect(() => () => {
+    pendingPhotos.current.forEach(({ previewUrl }) => URL.revokeObjectURL(previewUrl));
+  }, []);
 
   useEffect(() => {
     if (!categoryId && categories.length > 0) {
@@ -105,6 +134,12 @@ export function ReportIssueView({
     () => categories.find((c) => c.id === categoryId) || null,
     [categories, categoryId]
   );
+  const reportableAssets = useMemo(
+    () => assets.filter((asset) =>
+      asset.category?.slug === "it_computer" || categories.some((category) => category.id === asset.category_id)
+    ),
+    [assets, categories]
+  );
 
   const showSafetyEmergencyBanner = Boolean(
     triage?.safety_alert ||
@@ -113,8 +148,25 @@ export function ReportIssueView({
   );
 
   const applyAsset = (asset: Asset) => {
+    const category = categories.find((item) => item.id === asset.category_id);
+    if (!category && asset.category?.slug !== "it_computer") {
+      setError("New complaints are limited to IT equipment. Select an IT asset or report without a QR code.");
+      return;
+    }
     setLinkedAsset(asset);
-    setCategoryId(asset.category_id);
+    if (category) {
+      setCategoryId(category.id);
+    } else {
+      const name = asset.name.toLowerCase();
+      const slug = /barcode|label printer|zebra/.test(name) ? "it_barcode_printer"
+        : /printer|laserjet/.test(name) ? "it_laser_printer"
+        : /\b(?:ip phone|desk phone|cisco phone|voip)\b/.test(name) ? "it_cisco_phone"
+        : /\b(?:server|hypervisor)\b/.test(name) ? "it_server"
+        : /network|access point|router|switch|wi-fi/.test(name) ? "it_network"
+        : "it_laptop_desktop";
+      const suggested = categories.find((item) => item.slug === slug);
+      if (suggested) setCategoryId(suggested.id);
+    }
     setBuilding(asset.building);
     setFloor(asset.floor);
     setRoom(asset.room);
@@ -175,6 +227,7 @@ export function ReportIssueView({
     setDescription("");
     setContactEmail("");
     setContactPhone("");
+    setUseRegisteredContact(true);
     setPriority("medium");
     setRoom("");
     setWorkstation("");
@@ -195,8 +248,8 @@ export function ReportIssueView({
         category_id: categoryId,
         title: title.trim(),
         description: description.trim(),
-        contact_email: contactEmail.trim(),
-        contact_phone: contactPhone.trim(),
+        contact_email: useStoredEmail ? registeredEmail : contactEmail.trim(),
+        contact_phone: useStoredPhone ? registeredPhone : contactPhone.trim(),
         priority,
         location_building: building.trim(),
         location_floor: floor.trim(),
@@ -244,8 +297,7 @@ export function ReportIssueView({
             {createdTicket.complaint_code}
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            Sent to <strong>{createdTicket.target_department?.name}</strong> for technical support.
-            Follow updates in your complaint timeline.
+            Sent for manager approval. Once approved, it goes to <strong>{createdTicket.target_department?.name}</strong> technicians.
           </p>
         </div>
 
@@ -300,6 +352,27 @@ export function ReportIssueView({
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
+      {confirmLeaving && (
+        <dialog
+          ref={discardDialog}
+          onClose={() => setConfirmLeaving(false)}
+          aria-labelledby="discard-report-title"
+          className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/60"
+        >
+          <h2 id="discard-report-title" className="font-bold">Leave this complaint?</h2>
+          <p className="mt-2 text-sm text-slate-600">Your unsent details and photos will be discarded.</p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <button type="button" autoFocus onClick={() => discardDialog.current?.close()}
+              className="min-h-11 rounded-xl border border-slate-200 px-3 text-sm font-semibold">
+              Keep editing
+            </button>
+            <button type="button" onClick={onBack}
+              className="min-h-11 rounded-xl bg-rose-700 px-3 text-sm font-semibold text-white">
+              Discard and go back
+            </button>
+          </div>
+        </dialog>
+      )}
       {/* Auto-populated Employee Master Strip (Proposal Section 5) */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="min-w-0">
@@ -378,10 +451,10 @@ export function ReportIssueView({
 
       <form onSubmit={handleSubmit} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-3.5 @min-[36rem]:p-6 shadow-xs">
         {/* Category Selector */}
-        <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
+        <fieldset className="min-w-0">
+          <legend className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
             1. Complaint Category
-          </label>
+          </legend>
           <div className="grid grid-cols-1 @min-[20rem]:grid-cols-2 @min-[36rem]:grid-cols-3 gap-2.5">
             {categories.map((cat) => {
               const active = cat.id === categoryId;
@@ -389,6 +462,7 @@ export function ReportIssueView({
                 <button
                   key={cat.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setCategoryId(cat.id)}
                   className={`flex items-center gap-2.5 rounded-xl border p-3 text-left transition-all ${
                     active
@@ -403,17 +477,15 @@ export function ReportIssueView({
                   >
                     <CategoryIcon icon={cat.icon} className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="break-words text-xs font-semibold">{cat.name}</div>
-                    <div className="truncate text-[10px] text-slate-500">
-                      {cat.default_department?.code || "GEN"}
-                    </div>
-                  </div>
+                  <span className="min-w-0 break-words text-sm font-semibold">{cat.name}</span>
                 </button>
               );
             })}
           </div>
-        </div>
+          {selectedCategory?.description && (
+            <p className="mt-2.5 text-sm text-slate-600" role="status">{selectedCategory.description}</p>
+          )}
+        </fieldset>
 
         {/* Title & Description */}
         <div className="space-y-3">
@@ -427,16 +499,16 @@ export function ReportIssueView({
             maxLength={200}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Short summary (e.g., Water leaking under 2nd floor washroom sink)"
+            placeholder="Short summary (e.g., Laser printer jams)"
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
           />
           <textarea
-            required
-            minLength={8}
+            aria-label="Additional details (optional)"
+            maxLength={4000}
             rows={3}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe what happened, when it started, and any relevant observations..."
+            placeholder="Additional details (optional)"
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
           />
 
@@ -471,27 +543,37 @@ export function ReportIssueView({
           <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
             Complaint Contact Details
           </legend>
+          <label className="mb-3 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700">
+            <input type="checkbox" checked={useRegisteredContact}
+              onChange={(event) => setUseRegisteredContact(event.target.checked)} />
+            Use my registered contact details
+          </label>
+          {useRegisteredContact && (!useStoredEmail || !useStoredPhone) && (
+            <p className="mb-3 text-xs text-slate-600">Enter any contact details missing from your profile below.</p>
+          )}
           <div className="grid gap-3 @min-[36rem]:grid-cols-2">
             <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-              Contact email (required)
+              <span>Contact email <span aria-hidden="true" className="text-rose-700">*</span></span>
               <input
                 type="email"
                 required
-              autoComplete="off"
-              maxLength={180}
-                value={contactEmail}
+                autoComplete="email"
+                maxLength={180}
+                readOnly={useStoredEmail}
+                value={useStoredEmail ? registeredEmail : contactEmail}
                 onChange={(event) => setContactEmail(event.target.value)}
                 className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
               />
             </label>
             <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
-              Contact phone number (required)
+              <span>Contact phone number <span aria-hidden="true" className="text-rose-700">*</span></span>
               <input
                 type="tel"
                 required
-              autoComplete="off"
-              maxLength={40}
-                value={contactPhone}
+                autoComplete="tel"
+                maxLength={40}
+                readOnly={useStoredPhone}
+                value={useStoredPhone ? registeredPhone : contactPhone}
                 onChange={(event) => setContactPhone(event.target.value)}
                 className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
               />
@@ -629,7 +711,7 @@ export function ReportIssueView({
 
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || !categoryId}
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
         >
           <Send className="h-4 w-4" />
@@ -645,7 +727,7 @@ export function ReportIssueView({
 
       <QrScannerModal
         open={qrOpen}
-        assets={assets}
+        assets={reportableAssets}
         allowManualEntry={currentUser.role === "technician"}
         onClose={() => setQrOpen(false)}
         onDetected={handleQrDetected}

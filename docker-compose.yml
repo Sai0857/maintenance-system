@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: ecmms
       POSTGRES_PASSWORD: ecmms_secret_password
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 
@@ -14,11 +14,10 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg2://ecmms:ecmms_secret_password@postgres:5432/ecmms
-      ENVIRONMENT: production
-      SECRET_KEY: change-me-in-production
+      ENVIRONMENT: development
       CORS_ORIGINS: http://localhost:5173,http://localhost:8000
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - uploads_data:/app/uploads
     depends_on:

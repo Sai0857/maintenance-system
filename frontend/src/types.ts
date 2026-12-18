@@ -61,6 +61,11 @@ export interface Employee {
   active_task_count?: number;
 }
 
+export interface PasswordResetRequest {
+  employee: Employee;
+  requested_at: string;
+}
+
 export interface Category {
   id: number;
   slug: string;
@@ -258,6 +263,7 @@ export interface AnalyticsOverview {
     pending_verification: number;
     in_progress: number;
     awaiting_confirmation: number;
+    resolved_complaints?: number;
     closed_complaints: number;
     rejected_complaints: number;
     overdue_count: number;

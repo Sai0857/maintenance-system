@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Bell,
   Building2,
@@ -26,11 +27,14 @@ import {
   User,
   Wrench,
 } from "lucide-react";
-import { api, getStoredToken, setStoredToken } from "./api";
+import { api, getStoredToken, onExternalSessionChange, setStoredToken } from "./api";
 import { ComplaintDetailModal } from "./components/ComplaintDetailModal";
 import { LoginView } from "./components/LoginView";
 import { ReportIssueView } from "./components/ReportIssueView";
 import { CategoryIcon, PriorityBadge, StatusBadge } from "./components/StatusPipeline";
+import { ThemeSwitch } from "./components/ThemeSwitch";
+import { handleWorkspaceBack, openSection, useBackAction } from "./workspaceBack";
+import { useSwipeRefresh } from "./useSwipeRefresh";
 
 const AdminConsoleView = lazy(() =>
   import("./components/AdminConsoleView").then((m) => ({ default: m.AdminConsoleView }))
@@ -71,10 +75,60 @@ export default function App() {
   const [user, setUser] = useState<Employee | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
 
-  const [section, setSection] = useState<NavSection>("home");
+  useEffect(() => onExternalSessionChange(() => {
+    setUser(null);
+    setBootstrapping(false);
+  }), []);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setBootstrapping(false);
+      return;
+    }
+    let active = true;
+    api.me()
+      .then((me) => {
+        if (active && token === getStoredToken()) setUser(me);
+      })
+      .catch(() => {
+        if (active && token === getStoredToken()) setStoredToken(null);
+      })
+      .finally(() => {
+        if (active) setBootstrapping(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  if (bootstrapping) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-xs font-medium text-slate-500">
+        Initializing ECMMS workspace...
+      </div>
+    );
+  }
+  if (!user) {
+    return <LoginView onLoginSuccess={(token, loggedInUser) => {
+      setStoredToken(token);
+      setUser(loggedInUser);
+    }} />;
+  }
+  return <Workspace key={user.id} user={user} onLogout={() => {
+    setStoredToken(null);
+    setUser(null);
+  }} />;
+}
+
+function Workspace({ user, onLogout }: { user: Employee; onLogout: () => void }) {
+  const homeSection = user.role === "dept_head" ? "analytics" : "home";
+  const [trail, setTrail] = useState<NavSection[]>([homeSection]);
+  const section = trail[trail.length - 1];
+  const setSection = (next: NavSection) => setTrail((previous) => openSection(previous, next));
+  const goBack = () => setTrail((previous) => previous.length > 1 ? previous.slice(0, -1) : previous);
   const [mobilePreview, setMobilePreview] = useState(false);
 
   const [categories, setCategories] = useState<Category[]>([]);
+  const [complaintCategories, setComplaintCategories] = useState<Category[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [technicians, setTechnicians] = useState<Employee[]>([]);
@@ -97,8 +151,13 @@ export default function App() {
   const [preselectedAsset, setPreselectedAsset] = useState<Asset | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [assetRefresh, setAssetRefresh] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadingToken = useRef<string | null>(null);
+  const workspaceRevision = useRef(0);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
+  useBackAction(trail.length > 1, goBack);
+  useBackAction(notifPopoverOpen, () => setNotifPopoverOpen(false), 10);
 
   const contentRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -131,36 +190,58 @@ export default function App() {
     }
   }, []);
 
-  const loadWorkspaceData = useCallback(async (activeUser: Employee) => {
+  const loadWorkspaceData = useCallback((activeUser: Employee): Promise<void> => {
+    const token = getStoredToken();
+    if (!token) return Promise.resolve();
+    const revision = ++workspaceRevision.current;
     setRefreshing(true);
     setLoadError(null);
-    try {
-      const [cats, depts, asts, notifRes, list] = await Promise.all([
-        api.categories(),
-        api.departments(),
-        api.assets(),
-        api.notifications(),
-        api.listComplaints(),
-      ]);
+    const techniciansRequest = activeUser.role === "admin"
+      ? api.technicians().then((values) => ({ values })).catch((error: unknown) => ({ error }))
+      : Promise.resolve({ values: [] as Employee[] });
+    const request = Promise.all([
+      api.categories(),
+      api.complaintCategories(),
+      api.departments(),
+      api.assets(),
+      api.notifications(),
+      api.listComplaints(),
+      techniciansRequest,
+    ]).then(([cats, complaintCats, depts, asts, notifRes, list, techs]) => {
+      if (token !== getStoredToken() || revision !== workspaceRevision.current) return;
       setCategories(cats);
+      setComplaintCategories(complaintCats);
       setDepartments(depts);
       setAssets(asts);
       setNotifications(notifRes.items);
       setUnreadCount(notifRes.unread_count);
       setComplaints(list);
-
-      if (activeUser.role === "admin") {
-        const techs = await api.technicians();
-        setTechnicians(techs);
-      } else {
-        setTechnicians([]);
+      if ("values" in techs) setTechnicians(techs.values);
+      else setLoadError(techs.error instanceof Error ? techs.error.message : "Failed to refresh technicians.");
+    }).catch((error: unknown) => {
+      if (token !== getStoredToken() || revision !== workspaceRevision.current) return;
+      setLoadError(error instanceof Error ? error.message : "Failed to refresh workspace data.");
+    }).finally(() => {
+      if (revision === workspaceRevision.current) {
+        loadingToken.current = null;
+        setRefreshing(false);
       }
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to refresh workspace data.");
-    } finally {
-      setRefreshing(false);
-    }
+    });
+    loadingToken.current = token;
+    return request;
   }, []);
+
+  const refreshable = section === "home" || section === "tickets" || section === "alerts" || section === "assets";
+  const refreshList = () => {
+    if (loadingToken.current || !getStoredToken()) return;
+    if (section === "assets" && user.role === "admin") setAssetRefresh((revision) => revision + 1);
+    void loadWorkspaceData(user);
+  };
+  const swipeRefresh = useSwipeRefresh(section, refreshable, refreshing, refreshList);
+
+  useEffect(() => {
+    if (loadingToken.current !== getStoredToken()) void loadWorkspaceData(user);
+  }, [user, loadWorkspaceData]);
 
   useEffect(() => {
     if (user?.role !== "admin") return;
@@ -171,25 +252,29 @@ export default function App() {
     if (!user) return;
     let active = true;
     let polling = false;
-    const interval = setInterval(() => {
-      if (document.visibilityState !== "visible" || polling) return;
+    const refreshUpdates = () => {
+      if (document.visibilityState !== "visible" || polling || loadingToken.current) return;
+      const revision = workspaceRevision.current;
       polling = true;
       Promise.all([
         api.listComplaints(),
         api.notifications(),
         user.role === "admin" ? refreshMemberRequests() : Promise.resolve(),
       ]).then(([list, notifications]) => {
-        if (!active) return;
+        if (!active || revision !== workspaceRevision.current) return;
         setComplaints(list);
         setNotifications(notifications.items);
         setUnreadCount(notifications.unread_count);
       }).catch(() => {
         // Keep the last successful response visible during a temporary connection failure.
       }).finally(() => { polling = false; });
-    }, user.role === "technician" ? 5000 : 15000);
+    };
+    const interval = setInterval(refreshUpdates, user.role === "technician" ? 5000 : 15000);
+    document.addEventListener("visibilitychange", refreshUpdates);
     return () => {
       active = false;
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshUpdates);
     };
   }, [user, refreshMemberRequests]);
 
@@ -200,53 +285,11 @@ export default function App() {
         setNotifPopoverOpen(false);
       }
     };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setNotifPopoverOpen(false);
-    };
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKey);
     return () => {
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKey);
     };
   }, [notifPopoverOpen]);
-
-  useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setBootstrapping(false);
-      return;
-    }
-    api
-      .me()
-      .then(async (me) => {
-        setUser(me);
-        await loadWorkspaceData(me);
-      })
-      .catch(() => {
-        setStoredToken(null);
-      })
-      .finally(() => setBootstrapping(false));
-  }, [loadWorkspaceData]);
-
-  const handleLoginSuccess = async (token: string, loggedInUser: Employee) => {
-    setStoredToken(token);
-    setUser(loggedInUser);
-    setSection(loggedInUser.role === "dept_head" ? "analytics" : "home");
-    await loadWorkspaceData(loggedInUser);
-  };
-
-  const handleLogout = () => {
-    setStoredToken(null);
-    setUser(null);
-    setComplaints([]);
-    setNotifications([]);
-    setMemberRequests([]);
-    setMemberRequestsError("");
-    setDismissedJobAlerts([]);
-    setUnreadCount(0);
-    setSelectedComplaintId(null);
-  };
 
   const filteredComplaints = useMemo(() => {
     return complaints.filter((c) => {
@@ -268,45 +311,33 @@ export default function App() {
 
   const stats = useMemo(() => {
     const total = complaints.length;
-    const awaitingSupport = complaints.filter((c) =>
-      ["submitted", "under_verification", "approved", "reopened"].includes(c.status)
+    const awaitingApproval = complaints.filter((c) =>
+      ["submitted", "under_verification"].includes(c.status)
     ).length;
     const inProgress = complaints.filter((c) =>
       ["assigned", "accepted", "in_progress", "on_hold", "waiting_for_parts"].includes(c.status)
     ).length;
-    const resolvedConfirm = complaints.filter((c) =>
+    const resolved = complaints.filter((c) =>
       ["resolved", "employee_confirmation"].includes(c.status)
     ).length;
     const closed = complaints.filter((c) => c.status === "closed").length;
     const rejected = complaints.filter((c) => c.status === "rejected").length;
     const overdue = complaints.filter((c) => c.is_overdue).length;
     const actionNeededForEmployee = complaints.filter((c) =>
-      ["resolved", "employee_confirmation", "more_info_required", "not_resolved"].includes(c.status)
+      c.status === "more_info_required"
     ).length;
 
     return {
       total,
-      awaitingSupport,
+      awaitingApproval,
       inProgress,
-      resolvedConfirm,
+      resolved,
       closed,
       rejected,
       overdue,
       actionNeededForEmployee,
     };
   }, [complaints]);
-
-  if (bootstrapping) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm font-medium text-slate-500">
-        Initializing ECMMS workspace...
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
-  }
 
   const roleMeta = ROLE_META[user.role];
   const canViewAnalytics = ["manager", "dept_head", "admin"].includes(user.role);
@@ -467,14 +498,15 @@ export default function App() {
       return (
         <ReportIssueView
           currentUser={user}
-          categories={categories}
+          categories={complaintCategories}
           assets={assets}
           preselectedAsset={preselectedAsset}
           onClearPreselectedAsset={() => setPreselectedAsset(null)}
           onSubmitted={() => loadWorkspaceData(user)}
+          onBack={goBack}
           onOpenComplaint={(id) => {
             setSelectedComplaintId(id);
-            setSection("tickets");
+            setTrail((previous) => openSection(previous.slice(0, -1), "tickets"));
           }}
         />
       );
@@ -495,6 +527,7 @@ export default function App() {
             currentUser={user}
             assets={assets}
             categories={categories}
+            refreshVersion={assetRefresh}
             onAssetCreated={() => loadWorkspaceData(user)}
             onReportForAsset={(asset) => {
               setPreselectedAsset(asset);
@@ -509,6 +542,7 @@ export default function App() {
       return (
         <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Loading Admin Console...</div>}>
           <AdminConsoleView
+            currentUserId={user.id}
             departments={departments}
             categories={categories}
             memberRequests={memberRequests}
@@ -551,7 +585,7 @@ export default function App() {
                   if (!n.is_read) await api.markRead(n.id);
                   if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
                   if (n.event_type === "asset_registration_requested") setSection("assets");
-                  if (n.event_type === "account_registration_requested") setSection("admin");
+                  if (n.event_type === "account_registration_requested" || n.event_type === "password_reset_requested") setSection("admin");
                   await loadWorkspaceData(user);
                 }}
                 className={`w-full text-left rounded-2xl border p-4 text-xs transition-colors ${
@@ -607,7 +641,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={onLogout}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
             >
               <LogOut className="h-4 w-4" />
@@ -690,7 +724,7 @@ export default function App() {
             {/* Welcome & Quick Action Banner */}
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 p-5 text-white shadow-md">
               <div>
-                <div className="flex items-center gap-2 text-xs text-blue-200">
+                <div className="flex items-center gap-2 text-xs text-blue-300">
                   <span className="font-mono font-semibold">{user.employee_id}</span>
                   <span>·</span>
                   <span>{user.department?.name}</span>
@@ -702,7 +736,7 @@ export default function App() {
                   {user.role === "employee"
                     ? "Report workplace issues with photos or QR codes and track repairs in real time."
                     : user.role === "manager"
-                    ? "Track complaint progress and review analytics and reports."
+                    ? "Review new complaints and approve them for technical support."
                     : user.role === "technician"
                     ? "Accept jobs from your department queue and update repair progress."
                     : "Monitor organizational SLAs, overdue escalations, and operational compliance."}
@@ -742,7 +776,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setStatusFilter("resolved,employee_confirmation,more_info_required,not_resolved");
+                    setStatusFilter("more_info_required");
                     setSection("tickets");
                   }}
                   className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
@@ -757,20 +791,20 @@ export default function App() {
               {user.role === "employee" ? (
                 <>
                   <StatCard label="Total Submitted" value={stats.total} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
-                  <StatCard label="Awaiting Support" value={stats.awaitingSupport} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,approved,reopened"); setSection("tickets"); }} />
+                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification"); setSection("tickets"); }} />
                   <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
-                  <StatCard label="Resolved / Closed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
+                  <StatCard label="Resolved / Closed" value={stats.resolved + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,employee_confirmation,closed"); setSection("tickets"); }} />
                 </>
               ) : user.role === "technician" ? (
                 <>
                   <StatCard label="Available in Your Department" value={complaints.filter((c) => isDepartmentJob(c, user)).length} tone="blue" onClick={() => { setStatusFilter(""); setSection("tickets"); }} />
                   <StatCard label="Active Tasks" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress"); setSection("tickets"); }} />
                   <StatCard label="Overdue SLA" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
-                  <StatCard label="Completed" value={stats.resolvedConfirm + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,closed"); setSection("tickets"); }} />
+                  <StatCard label="Completed" value={stats.resolved + stats.closed} tone="slate" onClick={() => { setStatusFilter("resolved,employee_confirmation,closed"); setSection("tickets"); }} />
                 </>
               ) : (
                 <>
-                  <StatCard label="Awaiting Support" value={stats.awaitingSupport} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification,approved,reopened"); setSection("tickets"); }} />
+                  <StatCard label="Awaiting Approval" value={stats.awaitingApproval} tone="amber" onClick={() => { setStatusFilter("submitted,under_verification"); setSection("tickets"); }} />
                   <StatCard label="Waiting for Details" value={complaints.filter((c) => c.status === "more_info_required").length} tone="blue" onClick={() => { setStatusFilter("more_info_required"); setSection("tickets"); }} />
                   <StatCard label="In Progress" value={stats.inProgress} tone="teal" onClick={() => { setStatusFilter("assigned,accepted,in_progress,on_hold,waiting_for_parts"); setSection("tickets"); }} />
                   <StatCard label="SLA Overdue" value={stats.overdue} tone="rose" onClick={() => { setOverdueOnly(true); setSection("tickets"); }} />
@@ -802,15 +836,15 @@ export default function App() {
               className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 text-sm font-medium"
             >
               <option value="">All Statuses</option>
-              <option value="submitted,under_verification,approved,reopened">
-                Awaiting Support
-              </option>
+              <option value="submitted,under_verification">Awaiting Approval</option>
+              <option value="approved">Approved for Support</option>
+              <option value="reopened">Disputed</option>
               <option value="more_info_required">Waiting for Details</option>
               <option value="assigned,accepted,in_progress">Active Execution</option>
               <option value="on_hold,waiting_for_parts">On Hold / Waiting Parts</option>
-              <option value="resolved,employee_confirmation">Resolved · Confirm</option>
+              <option value="resolved,employee_confirmation">Resolved</option>
+              <option value="resolved,employee_confirmation,closed">Completed</option>
               <option value="not_resolved">Cannot Be Resolved</option>
-              {user.role === "employee" && <option value="resolved,employee_confirmation,more_info_required,not_resolved">Updates to Review</option>}
               <option value="closed">Closed</option>
               <option value="rejected">Rejected</option>
             </select>
@@ -913,7 +947,7 @@ export default function App() {
           <div className="flex items-start gap-3">
             <Bell className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold text-slate-900">New department complaint</p>
+              <p className="text-sm font-bold text-slate-900">New approved complaint</p>
               <p className="mt-1 break-words text-xs text-slate-700">{jobAlert.message}</p>
             </div>
           </div>
@@ -994,7 +1028,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={onLogout}
                 className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-rose-600"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -1009,6 +1043,12 @@ export default function App() {
           {/* Top Header */}
           <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:px-5 no-print">
             <div className="flex min-w-0 items-center gap-2.5">
+              {trail.length > 1 && (
+                <button type="button" aria-label="Go back" onClick={handleWorkspaceBack}
+                  className={`grid size-11 shrink-0 place-items-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 ${mobilePreview ? "" : "lg:hidden"}`}>
+                  <ArrowLeft size={18} aria-hidden="true" />
+                </button>
+              )}
               <div
                 className={`${
                   mobilePreview ? "flex" : "flex lg:hidden"
@@ -1052,8 +1092,10 @@ export default function App() {
                 )}
               </button>
 
+              <ThemeSwitch />
+
               {/* Notification Bell */}
-              <div className={mobilePreview || managerReadOnly ? "hidden" : "relative hidden lg:block"} ref={notifContainerRef}>
+              <div className={mobilePreview ? "hidden" : "relative hidden lg:block"} ref={notifContainerRef}>
                 <button
                   type="button"
                   aria-label="Toggle Notifications"
@@ -1103,7 +1145,7 @@ export default function App() {
                               setNotifPopoverOpen(false);
                               if (n.complaint_id) setSelectedComplaintId(n.complaint_id);
                               if (n.event_type === "asset_registration_requested") setSection("assets");
-                              if (n.event_type === "account_registration_requested") setSection("admin");
+                              if (n.event_type === "account_registration_requested" || n.event_type === "password_reset_requested") setSection("admin");
                               await loadWorkspaceData(user);
                             }}
                             className={`w-full text-left px-4 py-3 text-xs hover:bg-slate-50 ${
@@ -1132,6 +1174,7 @@ export default function App() {
           {/* Content Scroll Area */}
           <main
             ref={contentRef}
+            {...swipeRefresh.touchHandlers}
             className={`@container min-h-0 min-w-0 flex-1 overscroll-y-contain p-3 ${
               mobilePreview ? "overflow-y-auto" : "overflow-y-auto sm:p-5 lg:overflow-y-visible"
             }`}
@@ -1149,7 +1192,21 @@ export default function App() {
               </div>
             )}
             {renderMainContent()}
+            {refreshable && (
+              <div className={`mt-4 flex justify-center ${mobilePreview ? "" : "lg:hidden"}`}>
+                <button type="button" onClick={refreshList} disabled={refreshing}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60">
+                  <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? "motion-safe:animate-spin" : ""}`} />
+                  {refreshing ? "Refreshing…" : "Swipe up or tap to refresh"}
+                </button>
+              </div>
+            )}
           </main>
+          {swipeRefresh.hint && (
+            <div role="status" className="pointer-events-none absolute inset-x-0 bottom-16 z-40 mx-auto w-fit rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-lg">
+              {swipeRefresh.hint === "release" ? "Release to refresh" : "Keep pulling to refresh"}
+            </div>
+          )}
 
           {/* Mobile Bottom Navigation Bar */}
           <nav
@@ -1170,7 +1227,7 @@ export default function App() {
               ...(canViewAdmin ? [{ id: "admin", label: "Admin", icon: Settings, badge: memberRequests.length }] : []),
               ...(managerReadOnly ? [{ id: "analytics", label: "Reports", icon: BarChart3 }] : []),
               { id: "more", label: "More", icon: MoreHorizontal },
-            ].filter((tab) => (!managerReadOnly || !["report", "alerts"].includes(tab.id)) &&
+            ].filter((tab) => (!managerReadOnly || tab.id !== "report") &&
               (!canViewAdmin || tab.id !== "report")).map((tab) => {
               const Icon = tab.icon;
               const active = section === tab.id ||

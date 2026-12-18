@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Building2, Eye, EyeOff } from "lucide-react";
 import { api } from "../api";
 import type { Employee } from "../types";
+import { useBackAction } from "../workspaceBack";
 
 interface LoginViewProps {
   onLoginSuccess: (token: string, user: Employee) => void;
@@ -37,6 +38,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     setError(null);
     setMessage(null);
   };
+  useBackAction(mode !== "login", () => { if (!loading) openMode("login"); }, 10);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

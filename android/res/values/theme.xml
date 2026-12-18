@@ -1,0 +1,4 @@
+<resources>
+    <style name="MaintenanceTheme" parent="android:style/Theme.Material.Light.NoActionBar" />
+    <color name="workspace_background">#F8FAFC</color>
+</resources>

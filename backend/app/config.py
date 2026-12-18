@@ -3,13 +3,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
+_DEVELOPMENT_SECRET = "ecmms-dev-secret-key-change-in-production-9f8e7d6c5b4a"
 
 
 class Settings(BaseSettings):
     app_name: str = "Employee Complaint & Maintenance Management System"
     environment: str = "development"
     database_url: str = f"sqlite:///{(_BACKEND_DIR / 'ecmms.db').as_posix()}"
-    secret_key: str = "ecmms-dev-secret-key-change-in-production-9f8e7d6c5b4a"
+    sqlite_wal: bool = True
+    secret_key: str = _DEVELOPMENT_SECRET
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 720
     upload_dir: str = "uploads"
@@ -21,6 +23,12 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    def validate_production_secret(self) -> None:
+        if self.environment == "production" and (
+            self.secret_key == _DEVELOPMENT_SECRET or len(self.secret_key.strip()) < 32
+        ):
+            raise RuntimeError("Production requires a unique SECRET_KEY of at least 32 characters.")
 
     @property
     def cors_origin_list(self) -> list[str]:

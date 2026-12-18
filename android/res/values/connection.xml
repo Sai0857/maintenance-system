@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">ECMMS Maintenance</string>
+    <string name="maintenance_url">http://127.0.0.1:5173/</string>
+    <bool name="allow_debug_connection">true</bool>
+    <string name="connection_help">Can’t connect to Maintenance. Connect the phone by USB and check that the app is running on your computer.</string>
+</resources>

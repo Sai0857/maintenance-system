@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Building2,
   Clock,
@@ -14,12 +14,14 @@ import type {
   Category,
   Department,
   Employee,
+  PasswordResetRequest,
   SlaRule,
   UserRole,
 } from "../types";
 import { formatDateTime, ROLE_META, STATUS_META } from "../utils";
 
 interface AdminConsoleViewProps {
+  currentUserId: number;
   departments: Department[];
   categories: Category[];
   memberRequests: Employee[];
@@ -29,6 +31,7 @@ interface AdminConsoleViewProps {
 }
 
 export function AdminConsoleView({
+  currentUserId,
   departments,
   memberRequests,
   memberRequestsError,
@@ -47,6 +50,46 @@ export function AdminConsoleView({
   const [resetEmployee, setResetEmployee] = useState<Employee | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[] | null>(null);
+  const [resetRequestsError, setResetRequestsError] = useState("");
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  const requestVersion = useRef(0);
+
+  const loadResetRequests = useCallback(async () => {
+    const version = ++requestVersion.current;
+    try {
+      const requests = await api.adminPasswordResetRequests();
+      if (version !== requestVersion.current) return;
+      setResetRequests(requests);
+      setResetRequestsError("");
+    } catch (err) {
+      if (version !== requestVersion.current) return;
+      setResetRequestsError(err instanceof Error ? err.message : "Could not load password reset requests.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "users") return;
+    void loadResetRequests();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadResetRequests();
+    }, 15000);
+    return () => {
+      window.clearInterval(timer);
+      ++requestVersion.current;
+    };
+  }, [tab, loadResetRequests]);
+
+  useEffect(() => {
+    if (resetEmployee && !resetDialog.current?.open) resetDialog.current?.showModal();
+  }, [resetEmployee]);
+
+  const openReset = (employee: Employee) => {
+    setResetError("");
+    setResetPassword("");
+    setResetEmployee(employee);
+  };
 
   // Create Employee Form
   const [empId, setEmpId] = useState("");
@@ -103,14 +146,15 @@ export function AdminConsoleView({
     event.preventDefault();
     if (!resetEmployee || resetBusy) return;
     setResetBusy(true);
-    setError(null);
+    setResetError("");
     try {
       const result = await api.adminResetPassword(resetEmployee.id, resetPassword);
-      setResetEmployee(null);
-      setResetPassword("");
+      resetDialog.current?.close();
+      setResetRequests((requests) => requests?.filter(({ employee }) => employee.id !== resetEmployee.id) ?? null);
+      void loadResetRequests();
       flashSuccess(result.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to reset the password.");
+      setResetError(err instanceof Error ? err.message : "Unable to reset the password.");
     } finally {
       setResetBusy(false);
     }
@@ -283,6 +327,33 @@ export function AdminConsoleView({
               </div>
             ))}
           </section>
+          <section aria-labelledby="password-reset-requests" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 id="password-reset-requests" className="text-sm font-bold text-slate-900">Password Reset Requests</h3>
+            {resetRequestsError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-rose-700">
+                <span>{resetRequestsError}</span>
+                <button type="button" onClick={loadResetRequests} className="font-semibold underline">Retry</button>
+              </div>
+            )}
+            {!resetRequestsError && !resetRequests && <p className="text-xs text-slate-600">Loading requests…</p>}
+            {!resetRequestsError && resetRequests?.length === 0 && <p className="text-xs text-slate-600">No pending requests.</p>}
+            {resetRequests?.map(({ employee, requested_at }) => (
+              <div key={employee.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 p-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">{employee.full_name} · {employee.employee_id}</p>
+                  <p className="break-all text-xs text-slate-600">{employee.email} · {formatDateTime(requested_at)}</p>
+                </div>
+                {employee.id === currentUserId ? (
+                  <span className="text-xs text-slate-600">Change your password in Profile.</span>
+                ) : (
+                  <button type="button" onClick={() => openReset(employee)}
+                    className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    Reset password
+                  </button>
+                )}
+              </div>
+            ))}
+          </section>
           <form
             onSubmit={handleCreateEmployee}
             className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
@@ -325,7 +396,12 @@ export function AdminConsoleView({
               />
               <select
                 value={deptId}
-                onChange={(e) => setDeptId(Number(e.target.value))}
+                onChange={(e) => {
+                  const department = departments.find((item) => item.id === Number(e.target.value));
+                  if (!department) return;
+                  setDeptId(department.id);
+                  if (department.code !== "IT" && role === "manager") setRole("employee");
+                }}
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
               >
                 {departments.map((d) => (
@@ -347,7 +423,9 @@ export function AdminConsoleView({
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
               >
                 <option value="employee">Employee</option>
-                <option value="manager">Manager</option>
+                {departments.find((item) => item.id === deptId)?.code === "IT" && (
+                  <option value="manager">IT Manager</option>
+                )}
                 <option value="technician">Technical Support</option>
                 <option value="dept_head">Department Head</option>
                 <option value="admin">Super Admin</option>
@@ -419,7 +497,9 @@ export function AdminConsoleView({
                             ROLE_META[e.role].badgeClass
                           }`}
                         >
-                          {ROLE_META[e.role].label}
+                          {e.role === "manager"
+                            ? e.department?.code === "IT" ? "IT Manager" : "Manager access blocked"
+                            : ROLE_META[e.role].label}
                         </span>
                       </td>
                       <td className="py-3 px-4">
@@ -434,12 +514,9 @@ export function AdminConsoleView({
                       <td className="space-x-2 py-3 px-4 text-right">
                         <button
                           type="button"
-                          disabled={resetBusy}
-                          onClick={() => {
-                            setResetEmployee(e);
-                            setResetPassword("");
-                          }}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          disabled={resetBusy || e.id === currentUserId}
+                          onClick={() => openReset(e)}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                         >
                           Reset password
                         </button>
@@ -459,28 +536,34 @@ export function AdminConsoleView({
                 </tbody>
               </table>
             </div>
+          </div>
+          <dialog ref={resetDialog} aria-labelledby="reset-dialog-title"
+            onCancel={(event) => { if (resetBusy) event.preventDefault(); }}
+            onClose={() => { setResetEmployee(null); setResetPassword(""); setResetError(""); }}
+            className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md overflow-auto rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/60">
             {resetEmployee && (
-              <form onSubmit={handleResetPassword} className="space-y-3 border-t border-slate-200 p-4">
-                <label htmlFor="admin-reset-password" className="block text-sm font-semibold text-slate-900">
-                  New password for {resetEmployee.full_name} ({resetEmployee.employee_id})
-                </label>
+              <form onSubmit={handleResetPassword} className="space-y-3">
+                <h2 id="reset-dialog-title" className="text-base font-bold">Reset password</h2>
+                <p className="text-sm font-medium">{resetEmployee.full_name} · {resetEmployee.employee_id}</p>
                 <p className="text-xs text-slate-600">Verify the employee’s identity before resetting their password.</p>
-                <input id="admin-reset-password" type="password" autoComplete="new-password"
-                  minLength={8} maxLength={72} required readOnly={resetBusy} value={resetPassword}
-                  onChange={(event) => setResetPassword(event.target.value)}
-                  className="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                <div className="flex gap-2">
-                  <button type="submit" disabled={resetBusy} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">
+                <label className="grid gap-1.5 text-sm font-medium">
+                  New password
+                  <input type="password" autoComplete="new-password" autoFocus
+                    minLength={8} maxLength={72} required readOnly={resetBusy} value={resetPassword}
+                    onChange={(event) => setResetPassword(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm" />
+                </label>
+                {resetError && <p role="alert" className="text-xs text-rose-700">{resetError}</p>}
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" disabled={resetBusy} onClick={() => resetDialog.current?.close()}
+                    className="min-h-11 rounded-lg border border-slate-200 px-3 text-sm font-semibold">Cancel</button>
+                  <button type="submit" disabled={resetBusy} className="min-h-11 rounded-lg bg-blue-700 px-3 text-sm font-semibold text-white disabled:opacity-60">
                     {resetBusy ? "Resetting…" : "Set password"}
                   </button>
-                  <button type="button" disabled={resetBusy} onClick={() => {
-                    setResetEmployee(null);
-                    setResetPassword("");
-                  }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold">Cancel</button>
                 </div>
               </form>
             )}
-          </div>
+          </dialog>
         </div>
       )}
 

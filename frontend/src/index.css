@@ -1,5 +1,89 @@
 @import "tailwindcss";
 
+@custom-variant night {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
+}
+
+@layer theme {
+  :root {
+    color-scheme: light;
+
+    @variant night {
+      color-scheme: dark;
+      --color-slate-50: #111827;
+      --color-slate-100: #253248;
+      --color-slate-200: #394860;
+      --color-slate-300: #526179;
+      --color-blue-50: #15264a;
+      --color-blue-100: #213964;
+      --color-blue-200: #34568e;
+      --color-indigo-50: #222746;
+      --color-indigo-100: #2d365e;
+      --color-indigo-200: #454e83;
+      --color-violet-50: #2b2143;
+      --color-violet-100: #3b2c58;
+      --color-violet-200: #584375;
+      --color-sky-50: #122d43;
+      --color-sky-100: #173c56;
+      --color-sky-200: #285775;
+      --color-cyan-50: #102e39;
+      --color-cyan-100: #17404c;
+      --color-cyan-200: #2f5662;
+      --color-teal-50: #12352f;
+      --color-teal-100: #1a453c;
+      --color-teal-200: #275f53;
+      --color-emerald-50: #12352a;
+      --color-emerald-100: #1a4737;
+      --color-emerald-200: #28634e;
+      --color-amber-50: #382b17;
+      --color-amber-100: #4a361a;
+      --color-amber-200: #675224;
+      --color-orange-50: #392717;
+      --color-orange-100: #4e341f;
+      --color-orange-200: #6a4830;
+      --color-rose-50: #3a202e;
+      --color-rose-100: #542b3d;
+      --color-rose-200: #713b50;
+      --color-red-50: #3b2226;
+      --color-red-100: #502d31;
+      --color-red-200: #6d3c40;
+    }
+  }
+}
+
+@media screen {
+  :root {
+    @variant night {
+      :is(.bg-white, [class~="focus:bg-white"]:focus) { background-color: #1b2537; }
+      :is(.text-slate-950, .text-slate-900, .text-slate-800, [class~="hover:text-slate-900"]:hover) { color: #eef3fa; }
+      :is(.text-slate-700, .text-slate-600) { color: #cbd7e8; }
+      :is(.text-slate-500, .text-slate-400, .text-slate-300) { color: #a6b5cc; }
+      :is(.text-amber-500, .text-orange-500) { color: #ffcd85; }
+      [class~="hover:text-rose-600"]:hover { color: #ffb3c5; }
+      :is(.text-blue-600, .text-blue-700, .text-blue-800, .text-blue-900, .text-blue-950) { color: #a5c8ff; }
+      :is(.text-indigo-600, .text-indigo-700, .text-indigo-800, .text-indigo-900, .text-indigo-950) { color: #bbc3ff; }
+      :is(.text-violet-600, .text-violet-700, .text-violet-800, .text-violet-900, .text-violet-950) { color: #dbc3ff; }
+      :is(.text-sky-600, .text-sky-700, .text-sky-800, .text-sky-900, .text-sky-950) { color: #a3dcfa; }
+      :is(.text-cyan-600, .text-cyan-700, .text-cyan-800, .text-cyan-900, .text-cyan-950) { color: #9de5ed; }
+      :is(.text-teal-600, .text-teal-700, .text-teal-800, .text-teal-900, .text-teal-950) { color: #9be7d4; }
+      :is(.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950) { color: #9be7bc; }
+      :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) { color: #ffdb99; }
+      :is(.text-orange-600, .text-orange-700, .text-orange-800, .text-orange-900, .text-orange-950) { color: #ffc797; }
+      :is(.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900, .text-rose-950) { color: #ffb3c5; }
+      :is(.text-red-600, .text-red-700, .text-red-800, .text-red-900, .text-red-950) { color: #ffb9b9; }
+      input::placeholder, textarea::placeholder { color: #a6b5cc; }
+      ::-webkit-scrollbar-thumb { background: #526179; }
+    }
+  }
+}
+
 @layer base {
   body {
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

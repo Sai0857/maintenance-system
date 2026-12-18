@@ -1,10 +1,11 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_
+from sqlalchemy import func, literal, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.complaint_categories import IT_COMPLAINT_CATEGORIES
 from app.database import get_db
 from app.models import (
     AccountRegistration,
@@ -36,11 +37,15 @@ from app.schemas import (
     EmployeeSummary,
     EmployeeUpdate,
     NewPasswordRequest,
+    PasswordResetRequestOut,
     SlaRuleOut,
     SlaRuleUpdate,
 )
 from app.security import get_current_user, hash_password, require_roles
-from app.services import notify_users
+from app.services import (
+    PASSWORD_RESET_EVENT, PASSWORD_RESET_PREFIX, PASSWORD_RESET_SUFFIX,
+    complete_password_reset_requests, notify_users,
+)
 
 meta_router = APIRouter(prefix="/api/meta", tags=["Reference Data"])
 admin_router = APIRouter(prefix="/api/admin", tags=["Super Admin"])
@@ -51,10 +56,13 @@ admin_router = APIRouter(prefix="/api/admin", tags=["Super Admin"])
 @meta_router.get("/categories", response_model=list[CategoryOut])
 def list_categories(
     include_inactive: bool = False,
+    for_complaints: bool = False,
     current_user: Employee = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     q = db.query(Category).options(joinedload(Category.default_department))
+    if for_complaints:
+        q = q.filter(Category.slug.in_(IT_COMPLAINT_CATEGORIES))
     if not include_inactive or current_user.role != UserRole.ADMIN.value:
         q = q.filter(Category.is_active.is_(True))
     return [
@@ -223,6 +231,7 @@ def admin_create_employee(
     dept = db.query(Department).filter(Department.id == payload.department_id).first()
     if dept is None:
         raise HTTPException(status_code=404, detail="Department not found.")
+    _validate_manager_department(payload.role.value, dept, payload.managed_department_id)
 
     emp = Employee(
         employee_id=emp_code,
@@ -289,6 +298,17 @@ def admin_update_employee(
     if emp is None:
         raise HTTPException(status_code=404, detail="Employee not found.")
 
+    previous_role = emp.role
+    next_role = payload.role.value if payload.role is not None else previous_role
+    scope_supplied = "managed_department_id" in payload.model_fields_set
+    department = emp.department
+    if payload.department_id is not None:
+        department = db.get(Department, payload.department_id)
+        if department is None:
+            raise HTTPException(status_code=404, detail="Department not found.")
+    if scope_supplied or payload.role is not None or payload.department_id is not None:
+        _validate_manager_department(next_role, department, payload.managed_department_id)
+
     if payload.full_name is not None:
         emp.full_name = payload.full_name.strip()
     if payload.email is not None:
@@ -296,17 +316,12 @@ def admin_update_employee(
     if payload.phone is not None:
         emp.phone = payload.phone.strip()
     if payload.department_id is not None:
-        dept = db.query(Department).filter(Department.id == payload.department_id).first()
-        if dept is None:
-            raise HTTPException(status_code=404, detail="Department not found.")
-        emp.department_id = dept.id
+        emp.department_id = department.id
     if payload.designation is not None:
         emp.designation = payload.designation.strip()
     if payload.role is not None:
         emp.role = payload.role.value
-        if payload.role == UserRole.MANAGER and emp.manager_profile is None:
-            db.add(Manager(employee_pk=emp.id, managed_department_id=None))
-        elif payload.role == UserRole.TECHNICIAN and emp.technician_profile is None:
+        if payload.role == UserRole.TECHNICIAN and emp.technician_profile is None:
             db.add(
                 Technician(
                     employee_pk=emp.id,
@@ -314,6 +329,11 @@ def admin_update_employee(
                     specialty=payload.specialty or "General Maintenance",
                 )
             )
+    if next_role == UserRole.MANAGER.value and (scope_supplied or previous_role != next_role):
+        if emp.manager_profile is None:
+            emp.manager_profile = Manager(managed_department_id=payload.managed_department_id)
+        else:
+            emp.manager_profile.managed_department_id = payload.managed_department_id
     if payload.is_active is not None:
         emp.is_active = payload.is_active
         if payload.is_active:
@@ -335,6 +355,38 @@ def admin_update_employee(
     return EmployeeSummary.model_validate(emp)
 
 
+def _validate_manager_department(role: str, department: Department, managed_department_id: Optional[int]) -> None:
+    if role == UserRole.MANAGER.value:
+        if department.code != "IT" or not department.is_active or managed_department_id not in (None, department.id):
+            raise HTTPException(status_code=422, detail="New manager assignments are limited to the IT department.")
+    elif managed_department_id is not None:
+        raise HTTPException(status_code=422, detail="Only IT managers can have a review department.")
+
+
+@admin_router.get("/password-reset-requests", response_model=list[PasswordResetRequestOut])
+def admin_list_password_reset_requests(
+    _admin: Employee = Depends(require_roles(UserRole.ADMIN.value)),
+    db: Session = Depends(get_db),
+):
+    account_message = literal(PASSWORD_RESET_PREFIX) + Employee.employee_id + literal(PASSWORD_RESET_SUFFIX)
+    latest = func.max(Notification.created_at)
+    return [
+        {"employee": EmployeeSummary.model_validate(employee), "requested_at": requested_at}
+        for employee, requested_at in (
+            db.query(Employee, latest)
+            .join(Notification, Notification.message == account_message)
+            .filter(
+                Employee.is_active.is_(True),
+                Notification.event_type == PASSWORD_RESET_EVENT,
+                Notification.delivery_status != "resolved",
+            )
+            .group_by(Employee.id)
+            .order_by(latest.desc(), Employee.id.desc())
+            .all()
+        )
+    ]
+
+
 @admin_router.post("/employees/{emp_pk}/reset-password")
 def admin_reset_password(
     emp_pk: int,
@@ -348,6 +400,7 @@ def admin_reset_password(
     if employee is None:
         raise HTTPException(status_code=404, detail="Employee not found.")
     employee.password_hash = hash_password(payload.password)
+    complete_password_reset_requests(db, employee.employee_id)
     db.commit()
     return {"message": "Password reset. Share the new password with the verified employee."}
 
